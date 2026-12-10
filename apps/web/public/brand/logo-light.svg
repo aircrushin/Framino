@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="96" viewBox="0 0 420 96" role="img" aria-label="Framino">
+<title>Framino</title>
+<g fill="none" stroke="#34483A" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" transform="translate(8 14) scale(2.4)">
+<path d="M11 24V10a3.5 3.5 0 0 1 3.5-3.5h2.5"/>
+<path d="M7.5 14h10"/>
+</g>
+<text x="96" y="64" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="58" font-weight="600" letter-spacing="-2.5" fill="#34483A">framino</text>
+</svg>

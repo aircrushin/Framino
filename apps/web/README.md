@@ -1,0 +1,94 @@
+# `@framino/web` — Framino 2.0 Website, Commerce & Private Skills Distribution
+
+Standalone official website, payment adapter layer, server-side entitlement manager, private Skills distribution service, and growth infrastructure for **Framino — The Agent-Native Video Creation Toolkit** (`From idea to film. Without the friction.`).
+
+This application lives strictly inside `apps/web/` and consumes `skills/framino-launch/motion.mjs` read-only. It makes zero modifications to OpenFilm, Framino Studio, the CLI, or the Motion Engine.
+
+## Routes & Surface Map
+
+### Public Marketing & Documentation Pages
+| Route | Purpose |
+| --- | --- |
+| `/` | English-first landing page, real rendered 16:9 & 9:16 showcase videos, local workflow walkthrough, Free vs. Launch Kit ($29) overview |
+| `/skills` | Filterable & searchable 30-component Skills catalog (6 categories, Free MIT vs. Launch Kit paid access) |
+| `/skills/[slug]` | Component parameter inspector, deterministic `window.film.frame(t)` live preview for the 5 free components, copyable install instructions, gated spec view for the 25 Launch Kit components |
+| `/showcase` | Honest 10-slot showcase ledger: 2 verified local MP4 renders (`ffprobe` + SHA-256 checked) and 8 explicit `pending_render` slots |
+| `/pricing` | Launch tiers only: **Free ($0 MIT)** and **Launch Kit ($29 one-time)**, with Creator Kit ($39), Ads Kit ($49), All Access ($79/yr), and AI Credits clearly marked deferred and unpurchasable |
+| `/docs` | Step-by-step setup guide for Codex, Claude Code, Framino Studio, local 1080p `ffprobe` verification, offline Launch Kit installation, and BYOK spending guard |
+| `/launch` | Campaign landing & copy drafts with UTM builders for Product Hunt, Hacker News, X, and Reddit |
+
+### Account, Test Checkout & SEO Routes
+| Route | Purpose |
+| --- | --- |
+| `/account` | Passwordless email sign-in, order history, active/revoked entitlements, Ed25519 offline license downloads, and signed short-lived `.tar.gz` release downloads (`noindex,nofollow`, `no-store`) |
+| `/checkout/test` | Sandbox checkout verification page (only active when `FRAMINO_PAYMENT_MODE=test` and `FRAMINO_PAYMENT_PROVIDER=sandbox`); tests both tampered-signature rejection (`401`) and signed webhook fulfillment (`200`) |
+| `/robots.txt`, `/sitemap.xml`, `/og/*.svg` | Search crawl rules, dynamic sitemap (excluding `/account` and `/checkout`), and branded SVG Open Graph cards |
+
+### API Endpoints
+- **Catalog & Preview**: `GET /api/health`, `GET /api/catalog`, `GET /api/skills/:slug/preview` (free components only; paid components return `403 paid_component_private`), `GET /api/showcase`
+- **Checkout & Webhooks**: `POST /api/checkout/sessions` (idempotent; rejects deferred SKUs and disabled mode), `POST /api/webhooks/stripe`, `POST /api/webhooks/lemonsqueezy`, `POST /api/webhooks/sandbox`, `POST /api/checkout/test/simulate` (sandbox test mode only)
+- **Auth & Account**: `POST /api/auth/request-code`, `POST /api/auth/verify-code`, `POST /api/auth/logout`, `GET /api/account/me`, `GET /api/account/licenses/:licenseId`, `GET /api/license/public-key`
+- **Private Distribution**: `GET /api/distribution/releases`, `POST /api/distribution/grants`, `GET /api/distribution/download?token=...`
+- **First-Party Funnel Analytics**: `POST /api/analytics/event`, `GET /api/analytics/summary`
+
+## Brand Design System
+- **Palette**: Warm Cream (`#F5F7F1`), Soft Mint (`#DCE9DD`), Sage Green (`#64836D`), Forest Green (`#34483A`), and cinema dark framing surfaces (`#141614`, `#181A19`, `#202321`).
+- **Typography**: Self-hosted `IBM Plex Sans` variable font and `IBM Plex Mono` under `apps/web/public/fonts/` (OFL licensed).
+- **Visual Discipline**: Video-first layout with zero decorative AI gradients, zero glow effects, and zero glassmorphism.
+
+## Local Development
+Run from `apps/web` (Node 22.18+ recommended; verified on Node 22.16.0 with zero external runtime dependencies):
+
+```bash
+cd apps/web
+cp .env.example .env.local
+FRAMINO_PAYMENT_MODE=test FRAMINO_PAYMENT_PROVIDER=sandbox npm run dev
+```
+
+Open `http://127.0.0.1:4173`.
+
+## Build, Typecheck & Test Commands
+```bash
+cd apps/web
+npm run typecheck
+npm run build
+npm test
+node scripts/verify-browser.mjs --screenshots
+```
+
+## Environment Variables
+See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.env.*` files.
+
+| Variable | Default | Required in Live | Description |
+| --- | --- | --- | --- |
+| `PORT` | `4173` | Optional | HTTP server bind port (`0` selects an ephemeral port in tests) |
+| `HOST` | `127.0.0.1` | Optional | HTTP server bind interface |
+| `FRAMINO_PUBLIC_URL` | `http://<HOST>:<PORT>` | Yes | Canonical origin for SEO tags, sitemap, OG cards, checkout redirects, and signed download links |
+| `FRAMINO_PAYMENT_MODE` | `disabled` | Yes (`live`) | `disabled`, `test`, or `live`. Defaults to `disabled` so live charging cannot turn on accidentally |
+| `FRAMINO_PAYMENT_PROVIDER` | `sandbox` (non-live) / `stripe` (live) | Yes (`stripe` or `lemonsqueezy`) | Payment adapter (`sandbox` is rejected in `live` mode) |
+| `FRAMINO_ALLOW_LIVE_PAYMENTS` | `false` | Yes (`true`) | Explicit kill-switch required alongside `FRAMINO_PAYMENT_MODE=live`; keep `false` until all 10 release gates pass |
+| `STRIPE_SECRET_KEY` | empty | Yes (if Stripe) | Stripe API secret key; test mode refuses live keys and live mode requires a live key |
+| `STRIPE_WEBHOOK_SECRET` | empty | Yes (if Stripe) | Stripe webhook signing secret (`Stripe-Signature` HMAC-SHA256 with 300s replay window) |
+| `STRIPE_LAUNCH_KIT_PRICE_ID` | empty | Optional | Stripe Price ID for the $29 Launch Kit (falls back to server-controlled $29 USD `price_data`) |
+| `LEMONSQUEEZY_API_KEY` | empty | Yes (if Lemon Squeezy) | Lemon Squeezy API bearer key |
+| `LEMONSQUEEZY_STORE_ID` | empty | Yes (if Lemon Squeezy) | Lemon Squeezy store identifier |
+| `LEMONSQUEEZY_VARIANT_ID` | empty | Yes (if Lemon Squeezy) | Lemon Squeezy variant identifier for Launch Kit |
+| `LEMONSQUEEZY_WEBHOOK_SECRET` | empty | Yes (if Lemon Squeezy) | Lemon Squeezy `X-Signature` HMAC-SHA256 secret |
+| `FRAMINO_TEST_WEBHOOK_SECRET` | ephemeral random | No (test only) | HMAC signing secret for sandbox webhooks in `test` mode |
+| `FRAMINO_SESSION_SECRET` | ephemeral random | Yes (min 32 chars) | HMAC key for HttpOnly session cookies, auth challenges, and signed download tokens |
+| `FRAMINO_LICENSE_PRIVATE_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded PKCS#8 Ed25519 private key PEM for signing perpetual offline license certificates |
+| `FRAMINO_LICENSE_PUBLIC_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded SPKI Ed25519 public key PEM exposed at `/api/license/public-key` |
+| `FRAMINO_DATA_DIR` | `.data` | Optional (replace with DB in prod) | Directory for durable atomic JSON commerce/analytics state (`api/index.mjs` defaults to OS temp dir on Vercel) |
+| `FRAMINO_PRIVATE_ARTIFACTS_DIR` | empty | Yes | Directory outside the public repository holding `<sku>/<version>/SKILL.md` release assets; `loadConfig()` rejects paths inside `apps/web/public` or `apps/web/dist` |
+| `FRAMINO_DOWNLOAD_TTL_SECONDS` | `300` | Optional (`30`–`3600`) | Expiry lifetime for short-lived HMAC-signed download grants |
+
+## Security & Licensing Guarantees
+1. **No fake payment success**: checkout return URLs (`/account?checkout=success`) never mint entitlements; only verified signed webhooks matching provider, mode, order ID, currency, and exact integer cent amount (`2900`) grant access.
+2. **Idempotency & revocation safety**: duplicate checkout requests reuse the original order; duplicate webhook event IDs are idempotent; refunds/disputes revoke active entitlements and immediately invalidate previously issued download URLs; delayed `paid` events cannot reactivate a refunded or disputed order (`409 order_already_reversed`).
+3. **Private source isolation**: paid Launch Kit source never enters git, `apps/web/public/`, or `apps/web/dist/`. Both `scripts/build.mjs` and `loadConfig()` fail closed on violations.
+4. **Perpetual offline rights**: every downloaded `.tar.gz` bundles `CHECKSUMS.sha256`, `OFFLINE_RIGHTS.txt`, and an Ed25519-signed `framino-license.json` verifiable completely offline via `/api/license/public-key`.
+
+## Related Docs
+- Deployment & environment guide: `apps/web/docs/DEPLOYMENT.md`
+- 10-gate release checklist & status audit: `apps/web/docs/RELEASE_CHECKLIST.md`
+- Verified screenshots: `apps/web/docs/screenshots/`

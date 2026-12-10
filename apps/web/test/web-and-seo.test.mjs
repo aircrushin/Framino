@@ -1,0 +1,218 @@
+// @ts-check
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { APP_ROOT, loadConfig } from '../src/config.mjs';
+import { createWebApp } from '../src/app.mjs';
+import { getMotionProtocol, renderComponentPreview } from '../src/catalog/protocol-consumer.mjs';
+import { getCatalogStats } from '../src/catalog/skills-catalog.mjs';
+import { getShowcaseSummary } from '../src/catalog/showcase.mjs';
+
+/** @param {Record<string, string>} [envOverrides] */
+async function startTestServer(envOverrides = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'framino-web-seo-'));
+  const config = loadConfig({
+    PORT: '0',
+    HOST: '127.0.0.1',
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'sandbox',
+    FRAMINO_DATA_DIR: dataDir,
+    ...envOverrides,
+  });
+  const app = createWebApp({ config });
+  const server = createServer((req, res) => {
+    void app.handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    baseUrl,
+    app,
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** @param {string} html */
+function extractJsonLdBlocks(html) {
+  const matches = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+  return matches.map((m) => JSON.parse(m[1]));
+}
+
+test('shared motion protocol consumer exposes 5 free live components and 30 catalog components read-only', () => {
+  const protocol = getMotionProtocol();
+  assert.equal(protocol.engine, 'motion');
+  assert.equal(protocol.components.length, 5);
+  const stats = getCatalogStats();
+  assert.equal(stats.totalComponents, 30);
+  assert.equal(stats.liveFreeCount, 5);
+  assert.equal(stats.paidCatalogCount, 25);
+  assert.equal(stats.byCategory.typography, 6);
+  assert.equal(stats.byCategory.product, 8);
+  assert.equal(stats.byCategory.data, 5);
+  assert.equal(stats.byCategory.transitions, 4);
+  assert.equal(stats.byCategory.branding, 4);
+  assert.equal(stats.byCategory.cta, 3);
+
+  for (const comp of protocol.components) {
+    const rendered = renderComponentPreview(comp.id, { aspectRatio: '16:9' });
+    assert.match(rendered.html, /window\.film/);
+    assert.equal(rendered.scene.aspectRatio, '16:9');
+  }
+});
+
+test('showcase ledger verifies real MP4 renders on disk and separates pending_render slots transparently', () => {
+  const summary = getShowcaseSummary();
+  assert.equal(summary.totalSlots, 10);
+  assert.equal(summary.publishedCount, 2);
+  assert.equal(summary.pendingCount, 8);
+  for (const entry of summary.published) {
+    assert.equal(entry.status, 'published');
+    assert.ok(entry.verifiedMedia);
+    assert.ok(entry.verifiedMedia.bytes > 100_000);
+    assert.match(entry.verifiedMedia.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(entry.videoPath?.endsWith('.mp4'));
+  }
+  for (const entry of summary.pending) {
+    assert.equal(entry.status, 'pending_render');
+    assert.equal(entry.videoPath, null);
+    assert.equal(entry.verifiedMedia, null);
+  }
+});
+
+test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and JSON-LD', async () => {
+  const srv = await startTestServer();
+  try {
+    const checks = [
+      { path: '/', titleIncludes: 'From idea to film', jsonLdType: 'SoftwareApplication', mustContain: ['Framino', '/pricing', '/skills', '/showcase', '/docs'] },
+      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'terminal-command-demo'] },
+      { path: '/skills?category=typography&access=free&q=title', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal'] },
+      { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview'] },
+      { path: '/skills/terminal-command-demo', titleIncludes: 'Terminal Command Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
+      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'Pending real render'] },
+      { path: '/pricing', titleIncludes: 'Pricing', jsonLdType: 'Product', mustContain: ['$29', 'Launch Kit', 'Creator Kit', 'Ads Kit', 'All Access'] },
+      { path: '/docs', titleIncludes: 'Documentation', jsonLdType: 'HowTo', mustContain: ['Codex', 'Claude Code', 'openfilm'] },
+      { path: '/launch', titleIncludes: 'Launch', jsonLdType: 'BreadcrumbList', mustContain: ['Product Hunt', 'Hacker News', 'utm_source='] },
+    ];
+
+    for (const check of checks) {
+      const res = await fetch(`${srv.baseUrl}${check.path}`);
+      assert.equal(res.status, 200, `Expected 200 for ${check.path}`);
+      assert.match(res.headers.get('content-type') ?? '', /text\/html/);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('x-frame-options'), 'DENY');
+      const html = await res.text();
+      assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+      assert.match(html, /<link rel="canonical" href="https:\/\/framino\.dev/);
+      assert.match(html, /property="og:title"/);
+      assert.match(html, /property="og:image" content="https:\/\/framino\.dev\/og\//);
+      assert.match(html, /name="twitter:card" content="summary_large_image"/);
+      assert.ok(html.includes(check.titleIncludes), `${check.path} should include ${check.titleIncludes}`);
+      for (const needle of check.mustContain) {
+        assert.ok(html.includes(needle), `${check.path} missing expected content: ${needle}`);
+      }
+      const jsonLd = extractJsonLdBlocks(html);
+      assert.ok(jsonLd.length >= 1, `${check.path} should emit JSON-LD`);
+      const types = jsonLd.map((b) => b['@type']);
+      assert.ok(types.includes(check.jsonLdType), `${check.path} JSON-LD missing ${check.jsonLdType}; found ${types.join(', ')}`);
+    }
+
+    // /account must be noindex & no-store
+    const accRes = await fetch(`${srv.baseUrl}/account`);
+    assert.equal(accRes.status, 200);
+    assert.match(accRes.headers.get('cache-control') ?? '', /no-store/);
+    const accHtml = await accRes.text();
+    assert.match(accHtml, /<meta name="robots" content="noindex,nofollow">/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('SEO endpoints (robots.txt, sitemap.xml, Open Graph SVGs) and preview/static security work', async () => {
+  const srv = await startTestServer();
+  try {
+    const robots = await fetch(`${srv.baseUrl}/robots.txt`);
+    assert.equal(robots.status, 200);
+    const robotsText = await robots.text();
+    assert.match(robotsText, /Sitemap: https:\/\/framino\.dev\/sitemap\.xml/);
+    assert.match(robotsText, /Disallow: \/account/);
+    assert.match(robotsText, /Disallow: \/api\//);
+
+    const sitemap = await fetch(`${srv.baseUrl}/sitemap.xml`);
+    assert.equal(sitemap.status, 200);
+    const sitemapXml = await sitemap.text();
+    assert.match(sitemapXml, /https:\/\/framino\.dev\/skills\/title-reveal/);
+    assert.match(sitemapXml, /https:\/\/framino\.dev\/pricing/);
+    assert.ok(!sitemapXml.includes('/account'), 'sitemap must not index /account');
+    assert.ok(!sitemapXml.includes('/checkout/'), 'sitemap must not index /checkout');
+
+    const ogHome = await fetch(`${srv.baseUrl}/og/home.svg`);
+    assert.equal(ogHome.status, 200);
+    assert.match(ogHome.headers.get('content-type') ?? '', /image\/svg\+xml/);
+    assert.match(await ogHome.text(), /From idea to film\./);
+
+    const ogSkill = await fetch(`${srv.baseUrl}/og/skill-title-reveal.svg`);
+    assert.equal(ogSkill.status, 200);
+    assert.match(await ogSkill.text(), /Title Reveal/);
+
+    // Free component preview renders HTML with SAMEORIGIN frame header
+    const previewFree = await fetch(`${srv.baseUrl}/api/skills/title-reveal/preview?ratio=9:16&prop_title=Launch+Demo`);
+    assert.equal(previewFree.status, 200);
+    assert.equal(previewFree.headers.get('x-frame-options'), 'SAMEORIGIN');
+    const previewHtml = await previewFree.text();
+    assert.match(previewHtml, /window\.film/);
+    assert.match(previewHtml, /Launch Demo/);
+
+    // Paid component preview MUST return 403 and never expose source
+    const previewPaid = await fetch(`${srv.baseUrl}/api/skills/terminal-command-demo/preview`);
+    assert.equal(previewPaid.status, 403);
+    const paidBody = await previewPaid.json();
+    assert.equal(paidBody.code, 'paid_component_private');
+
+    // Byte-range streaming for real MP4 showcase
+    const rangeRes = await fetch(`${srv.baseUrl}/media/framino-launch-16x9.mp4`, {
+      headers: { Range: 'bytes=0-1023' },
+    });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('content-type'), 'video/mp4');
+    assert.match(rangeRes.headers.get('content-range') ?? '', /^bytes 0-1023\//);
+    const chunk = new Uint8Array(await rangeRes.arrayBuffer());
+    assert.equal(chunk.length, 1024);
+
+    // Path traversal blocked
+    const travRes = await fetch(`${srv.baseUrl}/%2e%2e/package.json`);
+    assert.equal(travRes.status, 404);
+
+    // XSS escaping on search query and 404 path
+    const xssPayload = '<script>alert(1)</script>';
+    const xssRes = await fetch(`${srv.baseUrl}/skills?q=${encodeURIComponent(xssPayload)}`);
+    const xssHtml = await xssRes.text();
+    assert.ok(!xssHtml.includes(xssPayload), 'raw script tag must never appear in HTML');
+    assert.ok(xssHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+
+    const notFound = await fetch(`${srv.baseUrl}/missing/%3Cimg%20src=x%20onerror=1%3E`);
+    assert.equal(notFound.status, 404);
+    const nfHtml = await notFound.text();
+    assert.ok(!nfHtml.includes('<img src=x onerror=1>'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('dist/public build output exists with SEO files and OG cards', () => {
+  const distDir = join(APP_ROOT, 'dist', 'public');
+  if (!existsSync(distDir)) {
+    // Only assert if build has already run in this environment
+    return;
+  }
+  for (const rel of ['styles/framino.css', 'js/site.js', 'sitemap.xml', 'robots.txt', 'og/home.svg', 'media/framino-launch-16x9.mp4']) {
+    assert.ok(existsSync(join(distDir, rel)), `dist/public missing ${rel}`);
+  }
+});

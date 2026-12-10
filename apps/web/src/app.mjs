@@ -1,0 +1,796 @@
+// @ts-check
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { APP_ROOT, loadConfig } from './config.mjs';
+import { renderComponentPreview } from './catalog/protocol-consumer.mjs';
+import { getCatalogEntry, getCatalogStats, queryCatalog, SKILL_PACKAGES } from './catalog/skills-catalog.mjs';
+import { getShowcaseSummary } from './catalog/showcase.mjs';
+import { DEFERRED_ROADMAP, PRODUCTS } from './commerce/catalog.mjs';
+import {
+  authenticateRequest,
+  clearSessionCookie,
+  createEmailChallenge,
+  verifyEmailChallenge,
+} from './commerce/auth.mjs';
+import {
+  createSignedDownloadGrant,
+  DistributionError,
+  fulfillSignedDownload,
+  inspectPrivateArtifact,
+} from './commerce/distribution.mjs';
+import { handlePaymentWebhook, startCheckout } from './commerce/entitlements.mjs';
+import { PaymentError, signStripeWebhook } from './commerce/payment-adapter.mjs';
+import { CommerceStore } from './commerce/store.mjs';
+import { FunnelAnalytics } from './growth/analytics.mjs';
+import { buildUtmUrl, LAUNCH_CHANNEL_ASSETS } from './growth/launch-kit-assets.mjs';
+import { buildSeoMeta, renderOgCardSvg, renderRobotsTxt, renderSitemapXml } from './growth/seo.mjs';
+import { esc, renderLayout } from './web/layout.mjs';
+import { renderHomePage } from './web/pages/home.mjs';
+import { renderSkillsPage } from './web/pages/skills.mjs';
+import { renderSkillDetailPage } from './web/pages/skill-detail.mjs';
+import { renderShowcasePage } from './web/pages/showcase.mjs';
+import { renderPricingPage } from './web/pages/pricing.mjs';
+import { renderDocsPage } from './web/pages/docs.mjs';
+import { renderAccountPage, renderLaunchHubPage, renderTestCheckoutPage } from './web/pages/account-and-checkout.mjs';
+
+/**
+ * @typedef {import('node:http').IncomingMessage} IncomingMessage
+ * @typedef {import('node:http').ServerResponse} ServerResponse
+ * @typedef {import('./config.mjs').WebConfig} WebConfig
+ */
+
+const PUBLIC_DIR = resolve(APP_ROOT, 'public');
+const MAX_BODY_BYTES = 256 * 1024;
+
+/** @type {Readonly<Record<string, string>>} */
+const MIME_TYPES = Object.freeze({
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.mp4': 'video/mp4',
+  '.ico': 'image/x-icon',
+});
+
+/** @param {ServerResponse} res @param {{ allowSameOriginFrame?: boolean, noStore?: boolean }} [opts] */
+function applySecurityHeaders(res, opts = {}) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-Frame-Options', opts.allowSameOriginFrame ? 'SAMEORIGIN' : 'DENY');
+  if (opts.noStore) {
+    res.setHeader('Cache-Control', 'no-store, private');
+  }
+}
+
+/** @param {ServerResponse} res @param {number} status @param {string} html @param {{ noStore?: boolean, csp?: string, allowSameOriginFrame?: boolean }} [opts] */
+function sendHtml(res, status, html, opts = {}) {
+  applySecurityHeaders(res, { allowSameOriginFrame: opts.allowSameOriginFrame, noStore: opts.noStore });
+  res.setHeader(
+    'Content-Security-Policy',
+    opts.csp ??
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.end(html);
+}
+
+/** @param {ServerResponse} res @param {number} status @param {unknown} payload @param {{ noStore?: boolean }} [opts] */
+function sendJson(res, status, payload, opts = {}) {
+  applySecurityHeaders(res, { noStore: opts.noStore ?? true });
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
+}
+
+/** @param {ServerResponse} res @param {number} status @param {string} contentType @param {string | Buffer} body @param {string} [cacheControl] */
+function sendRaw(res, status, contentType, body, cacheControl) {
+  applySecurityHeaders(res);
+  if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+  res.statusCode = status;
+  res.setHeader('Content-Type', contentType);
+  res.end(body);
+}
+
+/** @param {IncomingMessage} req @returns {Promise<string>} */
+async function readRawBody(req) {
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new PaymentError('Request payload exceeds limit.', 413, 'payload_too_large');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** @param {IncomingMessage} req @returns {Promise<Record<string, any>>} */
+async function readJsonBody(req) {
+  const raw = await readRawBody(req);
+  if (!raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new TypeError('JSON body must be an object.');
+    }
+    return /** @type {Record<string, any>} */ (parsed);
+  } catch (err) {
+    if (err instanceof PaymentError) throw err;
+    throw new PaymentError('Invalid JSON request body.', 400, 'invalid_json');
+  }
+}
+
+/**
+ * Serve files from apps/web/public with path-traversal guards and HTTP byte-range support for MP4s.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+function tryServeStatic(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname === '/' || pathname.startsWith('/api/') || pathname.startsWith('/.')) return false;
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\0') || decoded.includes('..')) return false;
+
+  const rel = decoded.replace(/^\/+/, '');
+  if (!rel || rel.split('/').some((seg) => seg.startsWith('.'))) return false;
+
+  const filePath = resolve(PUBLIC_DIR, rel);
+  if (!filePath.startsWith(PUBLIC_DIR + sep)) return false;
+  if (!existsSync(filePath)) return false;
+  const st = statSync(filePath);
+  if (!st.isFile()) return false;
+
+  const ext = extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+  const isImmutableAsset = pathname.startsWith('/fonts/') || pathname.startsWith('/media/');
+  const cacheControl = isImmutableAsset ? 'public, max-age=86400' : 'public, max-age=300';
+
+  applySecurityHeaders(res);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('Accept-Ranges', 'bytes');
+
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+  if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match) {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${st.size}`);
+      res.end();
+      return true;
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(Number(match[2]), st.size - 1) : st.size - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start >= st.size) {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${st.size}`);
+      res.end();
+      return true;
+    }
+    const chunkSize = end - start + 1;
+    res.statusCode = 206;
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${st.size}`);
+    res.setHeader('Content-Length', String(chunkSize));
+    if (req.method === 'HEAD') {
+      res.end();
+      return true;
+    }
+    createReadStream(filePath, { start, end }).pipe(res);
+    return true;
+  }
+
+  res.statusCode = 200;
+  res.setHeader('Content-Length', String(st.size));
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  createReadStream(filePath).pipe(res);
+  return true;
+}
+
+/** @param {WebConfig} config @param {string} pathname @param {string | null} signedInEmail */
+function renderNotFoundPage(config, pathname, signedInEmail) {
+  const seo = buildSeoMeta({
+    publicUrl: config.publicUrl,
+    path: pathname,
+    title: 'Page Not Found | Framino',
+    description: 'The requested Framino page could not be found.',
+    robots: 'noindex,nofollow',
+    ogImageSlug: 'home',
+  });
+  const bodyHtml = `
+  <section class="page-header">
+    <div class="container">
+      <h1>Page not found</h1>
+      <p>No Framino route matches <code>${esc(pathname)}</code>.</p>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 20px;">
+        <a class="btn btn-primary" href="/">Back to home</a>
+        <a class="btn btn-secondary" href="/skills">Browse skills</a>
+        <a class="btn btn-secondary" href="/docs">Read docs</a>
+      </div>
+    </div>
+  </section>`;
+  return renderLayout({ config, seo, currentPath: pathname, bodyHtml, signedInEmail });
+}
+
+/** @param {string} slug */
+function resolveOgMeta(slug) {
+  if (slug === 'skills') {
+    return {
+      title: 'Skills & Motion Catalog',
+      subtitle: '30 original OpenFilm components across 6 production categories. 5 live free today.',
+      kicker: 'SKILLS CATALOG · v0.1 / v1.0',
+    };
+  }
+  if (slug === 'showcase') {
+    return {
+      title: 'Verified Local Renders',
+      subtitle: 'Real 1080p MP4 showcase films built with Codex, Claude Code, and Framino Studio.',
+      kicker: '10-SLOT SHOWCASE LEDGER',
+    };
+  }
+  if (slug === 'pricing') {
+    return {
+      title: 'Free & $29 Launch Kit',
+      subtitle: 'One-time purchase. 30 components, 5 templates, commercial rights, perpetual offline use.',
+      kicker: 'PRICING & OFFLINE RIGHTS',
+    };
+  }
+  if (slug === 'docs') {
+    return {
+      title: 'Codex & Claude Code Docs',
+      subtitle: 'Scaffold film.html locally, edit in Framino Studio, and render 1080p MP4 at $0 model spend.',
+      kicker: 'AGENT SETUP GUIDE',
+    };
+  }
+  if (slug.startsWith('skill-')) {
+    const entry = getCatalogEntry(slug.slice('skill-'.length));
+    if (entry) {
+      return {
+        title: entry.name,
+        subtitle: entry.description,
+        kicker: `${entry.categoryLabel.toUpperCase()} · ${entry.access === 'free' ? 'FREE LIVE' : 'LAUNCH KIT $29'}`,
+      };
+    }
+  }
+  return {
+    title: 'From idea to film.',
+    subtitle: 'Without the friction. Agent-native local video creation for Codex and Claude Code.',
+    kicker: 'FRAMINO 2.0 · LAUNCH KIT',
+  };
+}
+
+/**
+ * Build the complete Framino 2.0 web, commerce, distribution, and growth HTTP handler.
+ * @param {{ config?: WebConfig, store?: CommerceStore, analytics?: FunnelAnalytics, fetchImpl?: typeof fetch }} [options]
+ */
+export function createWebApp(options = {}) {
+  const config = options.config ?? loadConfig(process.env);
+  const store = options.store ?? new CommerceStore({ dataDir: config.dataDir });
+  const analytics = options.analytics ?? new FunnelAnalytics({ dataDir: config.dataDir });
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  /** @param {IncomingMessage} req @param {ServerResponse} res */
+  async function handler(req, res) {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const rawUrl = req.url ?? '/';
+    const url = new URL(rawUrl, config.publicUrl);
+    const pathname = url.pathname.length > 1 && url.pathname.endsWith('/')
+      ? url.pathname.slice(0, -1)
+      : url.pathname;
+
+    try {
+      // 1. Static files under apps/web/public
+      if (tryServeStatic(req, res, pathname)) {
+        return;
+      }
+
+      // 2. SEO & dynamic Open Graph cards
+      if (method === 'GET' && pathname === '/robots.txt') {
+        sendRaw(res, 200, 'text/plain; charset=utf-8', renderRobotsTxt(config.publicUrl), 'public, max-age=3600');
+        return;
+      }
+      if (method === 'GET' && pathname === '/sitemap.xml') {
+        sendRaw(res, 200, 'application/xml; charset=utf-8', renderSitemapXml(config.publicUrl), 'public, max-age=3600');
+        return;
+      }
+      if (method === 'GET' && pathname.startsWith('/og/') && pathname.endsWith('.svg')) {
+        const slug = decodeURIComponent(pathname.slice('/og/'.length, -'.svg'.length));
+        const svg = renderOgCardSvg(resolveOgMeta(slug));
+        sendRaw(res, 200, 'image/svg+xml; charset=utf-8', svg, 'public, max-age=3600');
+        return;
+      }
+
+      // 3. API routes
+      if (pathname.startsWith('/api/')) {
+        if (method === 'GET' && pathname === '/api/health') {
+          sendJson(res, 200, {
+            ok: true,
+            service: '@framino/web',
+            version: '0.1.0',
+            paymentMode: config.paymentMode,
+            paymentProvider: config.paymentProvider,
+            time: new Date().toISOString(),
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/commerce/status') {
+          const releaseCheck = inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
+          const showcase = getShowcaseSummary();
+          sendJson(res, 200, {
+            paymentMode: config.paymentMode,
+            paymentProvider: config.paymentProvider,
+            allowLivePayments: config.allowLivePayments,
+            ephemeralSecrets: config.ephemeralSecrets,
+            licenseKeyFingerprint: config.licenseKeyFingerprint,
+            privateArtifactsConfigured: Boolean(config.privateArtifactsDir),
+            privateReleaseAvailable: releaseCheck.available,
+            privateReleaseNote: releaseCheck.available ? 'ready' : releaseCheck.reason,
+            products: {
+              free: PRODUCTS.free,
+              'launch-kit': PRODUCTS['launch-kit'],
+            },
+            deferred: DEFERRED_ROADMAP,
+            catalog: getCatalogStats(),
+            showcase: {
+              totalSlots: showcase.totalSlots,
+              publishedCount: showcase.publishedCount,
+              pendingCount: showcase.pendingCount,
+            },
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/license/public-key') {
+          sendJson(res, 200, {
+            algorithm: 'Ed25519',
+            keyFingerprint: config.licenseKeyFingerprint,
+            publicKeyPem: config.licensePublicKeyPem,
+          }, { noStore: false });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/skills') {
+          const items = queryCatalog({
+            category: url.searchParams.get('category') ?? undefined,
+            access: url.searchParams.get('access') ?? undefined,
+            q: url.searchParams.get('q') ?? undefined,
+          });
+          sendJson(res, 200, {
+            stats: getCatalogStats(),
+            packages: SKILL_PACKAGES,
+            items,
+          }, { noStore: false });
+          return;
+        }
+
+        if (method === 'GET' && pathname.startsWith('/api/skills/')) {
+          const rest = pathname.slice('/api/skills/'.length);
+          if (rest.endsWith('/preview')) {
+            const slug = decodeURIComponent(rest.slice(0, -'/preview'.length));
+            const entry = getCatalogEntry(slug);
+            if (!entry) {
+              sendJson(res, 404, { error: `Unknown motion component: ${slug}` });
+              return;
+            }
+            if (entry.access !== 'free' || entry.availability !== 'live') {
+              sendJson(res, 403, {
+                error: 'Paid Launch Kit component source is private and cannot be served publicly. Purchase Launch Kit and download from /account.',
+                code: 'paid_component_private',
+              });
+              return;
+            }
+            const ratio = url.searchParams.get('ratio') === '9:16' ? '9:16' : '16:9';
+            const rawDuration = url.searchParams.get('duration');
+            const parsedDuration = rawDuration ? Number(rawDuration) : entry.duration;
+            const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 && parsedDuration <= 30
+              ? parsedDuration
+              : entry.duration;
+            /** @type {Record<string, string | number>} */
+            const props = {};
+            for (const [k, v] of url.searchParams.entries()) {
+              if (k.startsWith('prop_')) {
+                props[k.slice('prop_'.length)] = v;
+              }
+            }
+            try {
+              const rendered = renderComponentPreview(entry.slug, { aspectRatio: ratio, duration, props });
+              sendHtml(res, 200, rendered.html, {
+                allowSameOriginFrame: true,
+                csp: "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'",
+              });
+            } catch (err) {
+              sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid preview parameters.' });
+            }
+            return;
+          }
+
+          const slug = decodeURIComponent(rest);
+          const entry = getCatalogEntry(slug);
+          if (!entry) {
+            sendJson(res, 404, { error: `Unknown motion component: ${slug}` });
+            return;
+          }
+          sendJson(res, 200, entry, { noStore: false });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/showcase') {
+          sendJson(res, 200, getShowcaseSummary(), { noStore: false });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/launch/assets') {
+          sendJson(res, 200, {
+            assets: LAUNCH_CHANNEL_ASSETS.map((asset) => ({
+              ...asset,
+              utmUrl: buildUtmUrl(config.publicUrl, asset),
+            })),
+          }, { noStore: false });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/analytics/event') {
+          const body = await readJsonBody(req);
+          try {
+            const recorded = analytics.track({
+              event: String(body.event ?? ''),
+              path: typeof body.path === 'string' ? body.path : '/',
+              sessionId: typeof body.sessionId === 'string' ? body.sessionId : '',
+              label: typeof body.label === 'string' ? body.label : '',
+              utm: body.utm && typeof body.utm === 'object' ? body.utm : {},
+            });
+            sendJson(res, 202, { ok: true, id: recorded.id });
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid analytics payload.' });
+          }
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/analytics/summary') {
+          sendJson(res, 200, analytics.getSummary());
+          return;
+        }
+
+        // Auth routes
+        if (method === 'POST' && pathname === '/api/auth/request-code') {
+          const body = await readJsonBody(req);
+          try {
+            const challenge = createEmailChallenge(store, String(body.email ?? ''), config);
+            sendJson(res, 200, challenge);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid email address.' });
+          }
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/verify-code') {
+          const body = await readJsonBody(req);
+          const session = verifyEmailChallenge(store, String(body.challengeId ?? ''), String(body.code ?? ''), config);
+          if (!session) {
+            sendJson(res, 401, { error: 'Invalid or expired verification code.' });
+            return;
+          }
+          res.setHeader('Set-Cookie', session.cookie);
+          sendJson(res, 200, {
+            ok: true,
+            email: session.email,
+            expiresAt: session.expiresAt,
+            ...(body.client === 'cli' ? { accessToken: session.signedToken } : {}),
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/logout') {
+          const auth = authenticateRequest(req, store, config);
+          if (auth) store.deleteSession(auth.tokenHash);
+          res.setHeader('Set-Cookie', clearSessionCookie(config));
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/account/me') {
+          const auth = authenticateRequest(req, store, config);
+          if (!auth) {
+            sendJson(res, 401, { error: 'Authentication required.' });
+            return;
+          }
+          sendJson(res, 200, {
+            email: auth.email,
+            orders: store.listOrdersByEmail(auth.email),
+            entitlements: store.listEntitlementsByEmail(auth.email),
+            licenseKeyFingerprint: config.licenseKeyFingerprint,
+            licensePublicKeyPem: config.licensePublicKeyPem,
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname.startsWith('/api/account/licenses/')) {
+          const auth = authenticateRequest(req, store, config);
+          if (!auth) {
+            sendJson(res, 401, { error: 'Authentication required to download license certificates.' });
+            return;
+          }
+          const licenseId = decodeURIComponent(pathname.slice('/api/account/licenses/'.length));
+          const cert = store.getLicense(licenseId);
+          if (!cert) {
+            sendJson(res, 404, { error: 'License certificate not found.' });
+            return;
+          }
+          if (cert.holderEmail !== auth.email) {
+            sendJson(res, 403, { error: 'This license certificate belongs to a different account.' });
+            return;
+          }
+          applySecurityHeaders(res, { noStore: true });
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="framino-license-${cert.licenseId}.json"`);
+          res.end(JSON.stringify(cert, null, 2) + '\n');
+          return;
+        }
+
+        // Checkout routes
+        if (method === 'POST' && pathname === '/api/checkout/sessions') {
+          const body = await readJsonBody(req);
+          const result = await startCheckout({
+            store,
+            config,
+            skuId: String(body.sku ?? ''),
+            buyerEmail: String(body.email ?? ''),
+            idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+            fetchImpl,
+          });
+          sendJson(res, result.reused ? 200 : 201, result);
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/checkout/test/simulate') {
+          if (config.paymentMode !== 'test' || config.paymentProvider !== 'sandbox') {
+            sendJson(res, 403, { error: 'Test checkout simulation is only enabled when FRAMINO_PAYMENT_MODE=test and FRAMINO_PAYMENT_PROVIDER=sandbox.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const orderId = String(body.orderId ?? '').trim();
+          const action = String(body.action ?? 'paid').trim();
+          const order = store.getOrder(orderId);
+          if (!order) {
+            sendJson(res, 404, { error: 'Order not found.' });
+            return;
+          }
+          const eventId = `evt_sandbox_${action}_${randomBytes(8).toString('hex')}`;
+          const payloadObj = action === 'refund'
+            ? {
+              id: eventId,
+              type: 'charge.refunded',
+              livemode: false,
+              data: {
+                object: {
+                  id: order.providerSessionId,
+                  payment_intent: order.providerPaymentId ?? `pi_sandbox_${order.id}`,
+                  metadata: { order_id: order.id, sku: order.sku },
+                },
+              },
+            }
+            : {
+              id: eventId,
+              type: 'checkout.session.completed',
+              livemode: false,
+              data: {
+                object: {
+                  id: order.providerSessionId,
+                  payment_status: 'paid',
+                  payment_intent: `pi_sandbox_${randomBytes(6).toString('hex')}`,
+                  amount_total: order.amountCents,
+                  currency: order.currency,
+                  customer_email: order.buyerEmail,
+                  client_reference_id: order.id,
+                  metadata: { order_id: order.id, sku: order.sku },
+                },
+              },
+            };
+          const rawBody = JSON.stringify(payloadObj);
+          const sig = action === 'bad_signature'
+            ? `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`
+            : signStripeWebhook(rawBody, config.testWebhookSecret);
+          const processed = handlePaymentWebhook({
+            store,
+            config,
+            provider: 'sandbox',
+            rawBody,
+            headers: { 'stripe-signature': sig },
+          });
+          sendJson(res, 200, processed);
+          return;
+        }
+
+        // Payment webhooks (Stripe, Lemon Squeezy, Sandbox)
+        if (method === 'POST' && pathname.startsWith('/api/webhooks/')) {
+          const provider = decodeURIComponent(pathname.slice('/api/webhooks/'.length)).toLowerCase();
+          const rawBody = await readRawBody(req);
+          const processed = handlePaymentWebhook({
+            store,
+            config,
+            provider,
+            rawBody,
+            headers: req.headers,
+          });
+          if (!processed.duplicate && processed.action === 'paid' && provider !== 'sandbox') {
+            try {
+              analytics.track({
+                event: 'checkout_complete',
+                path: pathname,
+                label: processed.order?.sku ?? 'launch-kit',
+              });
+            } catch {
+              // Never fail webhook acknowledgement due to analytics.
+            }
+          }
+          sendJson(res, 200, processed);
+          return;
+        }
+
+        // Gated private Skills distribution routes
+        if (method === 'GET' && pathname === '/api/distribution/releases') {
+          const auth = authenticateRequest(req, store, config);
+          if (!auth) {
+            sendJson(res, 401, { error: 'Authentication required.' });
+            return;
+          }
+          const activeEntitlements = store.listEntitlementsByEmail(auth.email).filter((e) => e.status === 'active');
+          const releases = activeEntitlements.flatMap((ent) =>
+            ent.entitledVersions.map((version) => {
+              const inspected = inspectPrivateArtifact(config.privateArtifactsDir, ent.sku, version);
+              return {
+                sku: ent.sku,
+                version,
+                licenseId: ent.licenseId,
+                available: inspected.available,
+                reason: inspected.reason || null,
+                fileCount: inspected.files.length,
+                installCommand: `tar -xzf framino-${ent.sku}-${version}.tar.gz && openfilm skill add ./framino-${ent.sku}-${version}`,
+              };
+            })
+          );
+          sendJson(res, 200, { email: auth.email, releases });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/distribution/grants') {
+          const auth = authenticateRequest(req, store, config);
+          if (!auth) {
+            sendJson(res, 401, { error: 'Authentication required to request private release downloads.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const sku = String(body.sku ?? 'launch-kit').trim();
+          const version = String(body.version ?? PRODUCTS['launch-kit'].currentVersion).trim();
+          const grant = createSignedDownloadGrant({
+            store,
+            config,
+            email: auth.email,
+            sku,
+            version,
+          });
+          sendJson(res, 200, grant);
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/distribution/download') {
+          const token = url.searchParams.get('token') ?? '';
+          const bundle = fulfillSignedDownload({ store, config, token });
+          applySecurityHeaders(res, { noStore: true });
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/gzip');
+          res.setHeader('Content-Disposition', `attachment; filename="${bundle.filename}"`);
+          res.setHeader('Content-Length', String(bundle.tarGz.length));
+          res.setHeader('X-Content-SHA256', bundle.sha256);
+          res.end(bundle.tarGz);
+          return;
+        }
+
+        sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+        return;
+      }
+
+      // 4. HTML page routes (GET / HEAD)
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: `Method ${method} not allowed.` });
+        return;
+      }
+
+      const auth = authenticateRequest(req, store, config);
+      const signedInEmail = auth?.email ?? null;
+
+      if (pathname === '/') {
+        sendHtml(res, 200, renderHomePage({ config, signedInEmail }));
+        return;
+      }
+      if (pathname === '/skills') {
+        sendHtml(res, 200, renderSkillsPage({ config, searchParams: url.searchParams, signedInEmail }));
+        return;
+      }
+      if (pathname.startsWith('/skills/')) {
+        const slug = decodeURIComponent(pathname.slice('/skills/'.length));
+        const html = renderSkillDetailPage({ config, slug, signedInEmail });
+        if (!html) {
+          sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
+          return;
+        }
+        sendHtml(res, 200, html);
+        return;
+      }
+      if (pathname === '/showcase') {
+        sendHtml(res, 200, renderShowcasePage({ config, signedInEmail }));
+        return;
+      }
+      if (pathname === '/pricing') {
+        sendHtml(res, 200, renderPricingPage({ config, searchParams: url.searchParams, signedInEmail }));
+        return;
+      }
+      if (pathname === '/docs') {
+        sendHtml(res, 200, renderDocsPage({ config, signedInEmail }));
+        return;
+      }
+      if (pathname === '/account') {
+        sendHtml(res, 200, renderAccountPage({ config, store, searchParams: url.searchParams, signedInEmail }), { noStore: true });
+        return;
+      }
+      if (pathname === '/launch') {
+        sendHtml(res, 200, renderLaunchHubPage({ config, analytics, signedInEmail }));
+        return;
+      }
+      if (pathname === '/checkout/test') {
+        if (config.paymentMode !== 'test' || config.paymentProvider !== 'sandbox') {
+          sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail), { noStore: true });
+          return;
+        }
+        const sessionId = url.searchParams.get('session_id') ?? '';
+        sendHtml(res, 200, renderTestCheckoutPage({ config, store, sessionId, signedInEmail }), { noStore: true });
+        return;
+      }
+
+      sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
+    } catch (err) {
+      if (err instanceof PaymentError || err instanceof DistributionError) {
+        sendJson(res, err.statusCode, { error: err.message, code: err.code });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: 'Malformed JSON payload.' });
+        return;
+      }
+      if (err instanceof TypeError) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
+      console.error('[framino/web] unhandled request error:', err);
+      sendJson(res, 500, { error: 'Internal server error.' });
+    }
+  }
+
+  return { config, store, analytics, handler };
+}
