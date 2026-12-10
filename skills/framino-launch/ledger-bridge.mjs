@@ -45,6 +45,20 @@ const money = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type
 const isRecord = (/** @type {unknown} */ x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
 /**
+ * Whether a route entry represents a budget-eligible paid generative shot
+ * (either already marked `ai-video` or awaiting approval from a dry-run plan).
+ * Hard-blocked routes (`budget-exceeded`, `estimate-required`, etc.) never qualify.
+ * @param {any} r
+ */
+function isPaidCandidateRoute(r) {
+  if (!isRecord(r) || !money(r.estimatedCents)) return false;
+  if (r.route === 'ai-video') return true;
+  return r.route === 'blocked'
+    && r.requiresApproval === true
+    && (r.reason === 'approval-required' || r.reason === 'manifest-approval-required');
+}
+
+/**
  * Create an explicit user approval record bound to a route plan's exact `planHash`
  * and budget ceiling.
  * @param {ReturnType<typeof import('./router.mjs').planRoutes>} plan
@@ -99,6 +113,9 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
   if (!isRecord(plan) || typeof plan.planHash !== 'string' || !plan.planHash) {
     return { ok: false, code: 'invalid_plan', reason: 'Route plan is missing a canonical planHash.' };
   }
+  if (!money(plan.budgetCents) || !money(plan.reservedCents)) {
+    return { ok: false, code: 'invalid_plan', reason: 'Route plan must include non-negative integer budgetCents and reservedCents.' };
+  }
   if (!isRecord(approval) || approval.state !== 'approved') {
     return { ok: false, code: 'approval-required', reason: 'Paid generation requires explicit user approval.' };
   }
@@ -108,6 +125,39 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
       code: 'approval-plan-mismatch',
       reason: `Approval planHash (${String(approval.planHash ?? 'none').slice(0, 12)}) does not match current plan (${plan.planHash.slice(0, 12)}).`,
     };
+  }
+  if (typeof plan.overBudgetCents === 'number' && plan.overBudgetCents > 0) {
+    return {
+      ok: false,
+      code: 'budget-exceeded',
+      reason: `Route plan has ${plan.overBudgetCents} cents over the budget ceiling.`,
+    };
+  }
+  if (Array.isArray(plan.routes) && plan.routes.some((/** @type {any} */ r) => r?.reason === 'estimate-required')) {
+    return {
+      ok: false,
+      code: 'estimate-required',
+      reason: 'Route plan contains generative shots without an explicit cost estimate.',
+    };
+  }
+  if (approval.reservedCents !== undefined && approval.reservedCents !== plan.reservedCents) {
+    return {
+      ok: false,
+      code: 'approval-plan-mismatch',
+      reason: `Approved reservedCents (${String(approval.reservedCents)}) does not match plan reservedCents (${plan.reservedCents}).`,
+    };
+  }
+  if (Array.isArray(plan.routes)) {
+    const candidateReservedCents = plan.routes
+      .filter((/** @type {any} */ r) => isPaidCandidateRoute(r))
+      .reduce((/** @type {number} */ sum, /** @type {any} */ r) => sum + r.estimatedCents, 0);
+    if (candidateReservedCents !== plan.reservedCents) {
+      return {
+        ok: false,
+        code: 'approval-plan-mismatch',
+        reason: `Route plan reservedCents (${plan.reservedCents}) does not match paid candidate routes total (${candidateReservedCents}); re-plan and re-approve.`,
+      };
+    }
   }
   if (!money(approval.maxBudgetCents) || approval.maxBudgetCents < plan.reservedCents || plan.reservedCents > plan.budgetCents) {
     return {
@@ -341,63 +391,36 @@ export async function preparePaidPlan(root, plan, {
   const maxTakes = manifest.brief?.limits?.max_takes_per_shot ?? 3;
   const maxGenSec = manifest.brief?.limits?.max_generated_seconds ?? Infinity;
 
+  const ceilingCents = money(approval?.maxBudgetCents)
+    ? Math.min(plan.budgetCents, approval.maxBudgetCents)
+    : plan.budgetCents;
   const shotsById = new Map((manifest.shots ?? []).map((/** @type {any} */ s) => [s.shot_id, s]));
   let alreadyCommittedCents = 0;
   let plannedSpendCents = 0;
   let generatedSeconds = 0;
 
-  // Account for already-succeeded paid shots so resume never exceeds budget or limits
+  // Account for already-succeeded and in-flight running paid shots so resume never exceeds budget or limits
   for (const r of plan.routes ?? []) {
-    if (r.route !== 'ai-video' && !(r.route === 'blocked' && r.requiresApproval)) continue;
+    if (!isPaidCandidateRoute(r)) continue;
     const ledgerState = inspectShotLedger(manifest, r.shot_id);
     const shot = shotsById.get(r.shot_id);
-    if (ledgerState.action === 'skip') {
-      if (money(r.estimatedCents)) alreadyCommittedCents += r.estimatedCents;
+    if (ledgerState.action === 'skip' || ledgerState.action === 'resolve') {
+      alreadyCommittedCents += r.estimatedCents;
       if (shot?.duration_sec) generatedSeconds += shot.duration_sec;
     }
   }
 
   const actions = [];
   for (const r of plan.routes ?? []) {
-    if (r.route !== 'ai-video') {
-      const isPendingApproval = r.route === 'blocked' && r.requiresApproval === true && money(r.estimatedCents);
-      if (!isPendingApproval) {
-        actions.push({
-          shot_id: r.shot_id,
-          route: r.route,
-          action: r.route === 'blocked' ? 'blocked' : 'local',
-          reason: r.reason,
-          chargeCents: 0,
-        });
-        continue;
-      }
-      const shot = shotsById.get(r.shot_id);
-      const ledgerState = inspectShotLedger(manifest, r.shot_id);
-      const take = ledgerState.next_take ?? nextTake(manifest, r.shot_id);
-      const shotProvider = r.provider ?? provider;
-      const shotModel = r.model ?? model;
-      const req = shot ? {
-        prompt: shot.generation_prompt,
-        duration: shot.duration_sec,
-        aspect_ratio: shot.aspect_ratio ?? manifest.brief.aspect_ratio,
-        resolution,
-        first_frame_sha256: null,
-        last_frame_sha256: null,
-        reference_sha256s: [],
-      } : null;
+    if (!isPaidCandidateRoute(r)) {
       actions.push({
         shot_id: r.shot_id,
-        route: 'blocked',
-        action: 'blocked',
+        route: r.route,
+        action: r.route === 'blocked' ? 'blocked' : 'local',
         reason: r.reason,
-        take,
-        requiresApproval: true,
-        estimatedCents: r.estimatedCents,
+        ...(r.requiresApproval ? { requiresApproval: true } : {}),
+        ...(money(r.estimatedCents) ? { estimatedCents: r.estimatedCents } : {}),
         chargeCents: 0,
-        ...(req ? {
-          request_key: requestKey({ ...req, project_id: manifest.project_id, shot_id: r.shot_id, take, provider: shotProvider, model: shotModel }),
-          cliArgs: buildOpenfilmGetVideoArgs({ shot_id: r.shot_id, take, provider: shotProvider, model: shotModel, request: req }),
-        } : {}),
       });
       continue;
     }
@@ -452,6 +475,18 @@ export async function preparePaidPlan(root, plan, {
       });
       continue;
     }
+    if (alreadyCommittedCents + plannedSpendCents + r.estimatedCents > ceilingCents) {
+      actions.push({
+        shot_id: r.shot_id,
+        route: 'ai-video',
+        action: 'blocked',
+        reason: 'budget-exceeded',
+        take,
+        estimatedCents: r.estimatedCents,
+        chargeCents: 0,
+      });
+      continue;
+    }
     const shotProvider = r.provider ?? provider;
     const shotModel = r.model ?? model;
     const req = {
@@ -481,9 +516,10 @@ export async function preparePaidPlan(root, plan, {
     if (!approvalCheck.ok) {
       actions.push({
         shot_id: r.shot_id,
-        route: 'ai-video',
+        route: r.route,
         action: 'blocked',
         reason: approvalCheck.code,
+        requiresApproval: true,
         take,
         request_key: key,
         cliArgs,
@@ -510,9 +546,8 @@ export async function preparePaidPlan(root, plan, {
     });
   }
 
-  const ceilingCents = approval?.maxBudgetCents ?? plan.budgetCents;
   return {
-    ok: approvalCheck.ok && !actions.some((a) => a.route === 'ai-video' && a.action === 'blocked'),
+    ok: approvalCheck.ok && !actions.some((a) => a.action === 'blocked'),
     dryRun,
     planHash: plan.planHash,
     approvalCheck,
@@ -590,10 +625,10 @@ export async function executePaidShot(root, {
   if (!route) {
     throw new ManifestError({ code: 'invalid_request', message: `Shot ${shot_id} is not in the route plan`, retryable: false });
   }
-  if (route.route !== 'ai-video') {
+  if (!isPaidCandidateRoute(route)) {
     throw new ManifestError({
       code: 'invalid_request',
-      message: `Shot ${shot_id} is routed as "${route.route}" (${route.reason}), not ai-video`,
+      message: `Shot ${shot_id} is routed as "${route.route}" (${route.reason}), not an eligible ai-video candidate`,
       retryable: false,
     });
   }
@@ -648,8 +683,9 @@ export async function executePaidShot(root, {
   const shotsById = new Map((manifest.shots ?? []).map((/** @type {any} */ s) => [s.shot_id, s]));
   for (const r of plan.routes ?? []) {
     if (r.shot_id === shot_id) continue;
-    if (r.route === 'ai-video' && inspectShotLedger(manifest, r.shot_id).action === 'skip') {
-      if (money(r.estimatedCents)) spentCents += r.estimatedCents;
+    const otherState = inspectShotLedger(manifest, r.shot_id);
+    if (isPaidCandidateRoute(r) && (otherState.action === 'skip' || otherState.action === 'resolve')) {
+      spentCents += r.estimatedCents;
       const otherShot = shotsById.get(r.shot_id);
       if (otherShot?.duration_sec) generatedSeconds += otherShot.duration_sec;
     }

@@ -410,6 +410,16 @@ test('ledger bridge enforces plan-bound approval, provider confirmation, crash r
     const noConfirmApproval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: false, approvedAt: NOW });
     assert.equal(verifyPlanApproval(plan, noConfirmApproval, initialManifest, { requireProviderConfirmation: true }).code, 'provider-confirmation-required');
 
+    // Tampered route-plan.json (mutated route estimate without recomputing planHash) is rejected fail-closed
+    const tamperedPlan = {
+      ...plan,
+      routes: plan.routes.map((r) => (r.shot_id === 'sh02' ? { ...r, estimatedCents: 180 } : r)),
+    };
+    const validForTamperCheck = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedBy: 'founder', approvedAt: NOW });
+    assert.equal(verifyPlanApproval(tamperedPlan, validForTamperCheck, initialManifest).code, 'approval-plan-mismatch');
+    const tamperedBoth = { ...tamperedPlan, reservedCents: 180 };
+    assert.equal(verifyPlanApproval(tamperedBoth, validForTamperCheck, initialManifest).code, 'approval-plan-mismatch');
+
     // Valid approval with providerConfirmation passes verification and records cleanly into manifest
     const validApproval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedBy: 'founder', approvedAt: NOW });
     const approvedPlan = planRoutes(shots, { budgetCents: 200, approval: validApproval });
@@ -435,7 +445,18 @@ test('ledger bridge enforces plan-bound approval, provider confirmation, crash r
       (/** @type {any} */ err) => err.code === 'not_connected',
     );
 
-    // Dry-run preflight shows ready-to-dispatch for sh02 and zero-cost skip for sh01
+    // Dry-run preflight works with BOTH the original dry-run `plan` (route: blocked/approval-required)
+    // and the re-evaluated `approvedPlan`, while surfacing exact approval errors when invalid
+    const preflightBad = await preparePaidPlan(root, plan, { approval: noConfirmApproval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(preflightBad.ok, false);
+    assert.equal(preflightBad.actions.find((a) => a.shot_id === 'sh02')?.action, 'blocked');
+    assert.equal(preflightBad.actions.find((a) => a.shot_id === 'sh02')?.reason, 'provider-confirmation-required');
+
+    const preflightFromDry = await preparePaidPlan(root, plan, { approval: validApproval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(preflightFromDry.ok, true);
+    assert.equal(preflightFromDry.actions.find((a) => a.shot_id === 'sh02')?.action, 'dispatch');
+    assert.equal(preflightFromDry.budget.plannedSpendCents, 120);
+
     const preflight = await preparePaidPlan(root, approvedPlan, { approval: validApproval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
     assert.equal(preflight.ok, true);
     assert.equal(preflight.actions.find((a) => a.shot_id === 'sh02')?.action, 'dispatch');
@@ -768,13 +789,22 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
       { shot_id: 'sh01', componentId: 'title-reveal', duration_sec: 5 },
       { shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 },
     ], { budgetCents: 200, approval });
+    const dryPlanPath = join(work, 'dry-route-plan.json');
     const planPath = join(work, 'route-plan.json');
     const approvalPath = join(work, 'approval.json');
+    await writeFile(dryPlanPath, JSON.stringify(paidPlan, null, 2), 'utf8');
     await writeFile(planPath, JSON.stringify(approvedPlan, null, 2), 'utf8');
     await writeFile(approvalPath, JSON.stringify(approval, null, 2), 'utf8');
 
     const recCli = await runCli(['recover', paidProj, '--dry-run']);
     assert.equal(recCli.ok, true);
+    // CLI prepare-paid unlocks a dry-run route-plan.json once a matching approval.json is supplied
+    const prepDryCli = await runCli(['prepare-paid', paidProj, dryPlanPath, '--approval', approvalPath, '--provider', 'fal', '--model', 'seedance-2.0']);
+    assert.equal(prepDryCli.ok, true);
+    assert.equal(prepDryCli.dryRun, true);
+    assert.equal(prepDryCli.actions.find((/** @type {any} */ a) => a.shot_id === 'sh02')?.action, 'dispatch');
+    assert.equal(prepDryCli.budget.plannedSpendCents, 120);
+
     const prepCli = await runCli(['prepare-paid', paidProj, planPath, '--approval', approvalPath, '--provider', 'fal', '--model', 'seedance-2.0']);
     assert.equal(prepCli.ok, true);
     assert.equal(prepCli.dryRun, true);
@@ -783,11 +813,12 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
     // Invalid --source rejects cleanly
     await assert.rejects(() => runCli(['skills', 'list', '--source', 'invalid-src']), /--source must be one of/);
 
-    // Unused helper imports check (keep beginCall/succeedCall referenced for ledger integration sanity)
+    // Ledger integration sanity check
     const t = await beginCall(paidProj, {
       shot: 'sh02', take: 1, provider: 'fal', model: 'seedance-2.0',
       request: { prompt: 'steam', duration: 2, aspect_ratio: '16:9', resolution: '1080p' },
     }, { now: NOW });
+    assert.equal(t.state, 'running');
     await succeedCall(paidProj, { shot: 'sh02', take: 1, provider: 'fal', model: 'seedance-2.0', receipt: { src: videoPath('sh02', 1), dur: 2, hasAudio: false } }, { now: NOW });
   } finally {
     await rm(work, { recursive: true, force: true });

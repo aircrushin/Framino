@@ -148,3 +148,9 @@ node skills/framino-launch/launch.mjs skills update local/my-custom-skill --from
 - **Missing estimate:** Generative shots without an integer `estimatedCents` fail closed (`estimate-required`).
 - **Missing approval or provider confirmation:** `executePaidShot` and `preparePaidPlan` refuse execution without both plan-bound approval and `providerConfirmation: true`.
 - **Duplicate calls & crash recovery:** `beginCall` refuses duplicate takes, `planCall` skips succeeded takes, and `recoverProject` settles crashed `running` tasks against disk before any retry.
+
+---
+
+## Verified Agent Production Transcripts
+
+See `docs/FRAMINO_2_AGENT_TRANSCRIPTS.md` for recorded end-to-end Claude Code production results (11-stage workflow, `openfilm look`, 1080p MP4 `render` + `ffprobe`, and fail-closed mixed-media `prepare-paid` preflight) and the reproducible Codex CLI verification harness.
