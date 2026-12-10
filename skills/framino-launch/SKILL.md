@@ -1,17 +1,129 @@
 ---
 name: framino-launch
-description: Create an editable 30-second local product-launch demo with native OpenFilm motion components. Use for SaaS launch videos, product introductions, and no-model-cost motion graphics.
+description: Produce an editable promotional or product-launch video with Framino 2.0 using the structured 11-stage Agent workflow, Scene Router, motion component registry, and crash-safe Generation Ledger. Prioritizes zero-paid-API native OpenFilm motion graphics and works directly in Codex and Claude Code without any extra LLM runtime.
 ---
 
-# Framino Launch Kit (development preview)
+# Framino 2.0 Launch Kit & Agent Workflow
 
-Use the existing checkout. Read AGENTS.md and docs/FRAMINO_2_LAUNCH.md before work. This preview ships five free components and one demo template; it is not the paid kit.
+Use this skill when a user asks for a product launch video, SaaS promo, feature walkthrough, or mixed-media campaign video. It runs directly inside the user's own **Codex** or **Claude Code** session with **no standalone LLM runtime**, keeps full `openfilm` CLI compatibility, and defaults to a **zero-paid-API workflow**.
 
-1. Confirm product, audience, aspect ratio, brand color and a real screenshot if available. Ask for verified product claims; never present the template's placeholder metric as a fact.
-2. Run `node skills/framino-launch/launch.mjs list` to inspect the current registry.
-3. Run `node skills/framino-launch/launch.mjs create <new-folder> --product <name> --ratio 16:9` from the repository root. Optionally add `--screenshot <local-file> --accent <hex-color>`. The directory must not already exist.
-4. Inspect the six scene pages and `production/launch-plan.json`. Replace demo copy with approved claims. Use native Studio edits; never reconstruct film.html as a string.
-5. Open the project using the existing `openfilm open <folder>` command, inspect it in Studio, then use the existing `openfilm look` and `openfilm render` commands from the film folder. Verify output with ffprobe. Do not claim rendering succeeded before it does.
-6. For mixed-media planning, provide a JSON array of shots to `node skills/framino-launch/launch.mjs plan <shots.json> --budget-cents N`. This is dry-run only. Valid existing assets take precedence, followed by explicit motion components. Unknown estimates or missing approval block AI routes. Actual paid calls must use the existing production skill, approved script/storyboard, provider confirmation and task ledger. Never use --yes without approval in the current session.
+Read `AGENTS.md`, `docs/FRAMINO_2_LAUNCH.md`, and `docs/FRAMINO_INTEGRATION_CONTRACT.md` before changing project files. See `skills/framino-launch/AGENTS_GUIDE.md` for complete Codex and Claude Code invocation examples.
 
-The development demo is marked agent-code/test; no model-generated assets or commercial results are claimed. Keep source, assets and edit in the same project folder. There is no new runtime, gateway, or cloud renderer in this slice.
+## Core Principles (Binding)
+
+1. **Zero-paid-API first:** Prefer reusing existing valid assets (`reuse`), then registered native OpenFilm motion components (`motion`), and only route to generative AI video (`ai-video`) when strictly necessary.
+2. **No unapproved spending:** Every paid shot must carry an explicit integer USD-cents estimate, fit within the session budget cap, and hold user approval bound to the exact `planHash`, budget ceiling, approved Phase 2 `script` + `storyboard`, and provider confirmation. Never pass `--yes` without explicit approval in the current session, and never pass `--force`.
+3. **Never fake results or claims:** Never present placeholder metrics as verified facts, never fabricate provider receipts, and never hardcode or log API keys.
+4. **Preserve editability:** `film.html` is written only via `film-doc.mjs` / Phase 2 `adapter.mjs`, never string-templated HTML, and existing directories are never overwritten (`EEXIST`).
+5. **Ledger-backed recovery:** Before any paid retry or resume, always run `recover` so crashed `running` tasks are settled against disk and vanished clips are marked `abandoned` — never double-charge a take.
+
+## Structured 11-Stage Workflow
+
+Execute in order (run from the repository root; `openfilm` commands run inside the film folder):
+
+```
+Idea -> Brief -> Script -> Storyboard -> Scene Classification ->
+Component Selection -> Parameter Generation -> Asset Preparation ->
+Project Assembly -> Studio -> Export
+```
+
+### Step 1: Discover Available Components and Skills
+
+```sh
+node skills/framino-launch/launch.mjs components list
+node skills/framino-launch/launch.mjs skills list
+node skills/framino-launch/launch.mjs skills verify
+```
+
+### Step 2: Dry-Run Idea -> Brief -> Script -> Storyboard -> Route Plan
+
+Ask the user only for missing details (product name, audience, aspect ratio `16:9` or `9:16`, brand color, local screenshot, verified metric claims). Never invent product metrics.
+
+```sh
+node skills/framino-launch/launch.mjs workflow "Create a 30s 16:9 launch video for Acme Flow targeting indie developers" \
+  --product "Acme Flow" --ratio 16:9 --accent "#64836D" --dry-run
+```
+
+To render human-readable Script + Storyboard markdown for user review:
+
+```sh
+node skills/framino-launch/launch.mjs storyboard "Create a 30s 16:9 launch video for Acme Flow" \
+  --product "Acme Flow" --format markdown
+```
+
+To validate custom component parameters authored by Codex or Claude Code before assembly:
+
+```sh
+node skills/framino-launch/launch.mjs validate ./scene-specs.json
+```
+
+### Step 3: Assemble the Zero-Paid-API Project Locally
+
+Once the copy and storyboard look right, assemble into a **new** project directory (refuses existing directories):
+
+```sh
+node skills/framino-launch/launch.mjs workflow "Create a 30s 16:9 launch video for Acme Flow" \
+  --product "Acme Flow" --ratio 16:9 --accent "#64836D" \
+  --screenshot ./path/to/screenshot.png --out ./acme-flow-launch
+```
+
+Or use the fast 6-shot preview template command (preserved from Launch Kit v0.1):
+
+```sh
+node skills/framino-launch/launch.mjs create ./acme-flow-launch --product "Acme Flow" --ratio 16:9 --full-manifest
+```
+
+### Step 4: Inspect Status, Open in Studio, Look, Render, and Verify
+
+```sh
+node skills/framino-launch/launch.mjs status ./acme-flow-launch
+openfilm open ./acme-flow-launch
+cd ./acme-flow-launch
+openfilm look
+openfilm render
+ffprobe -v error -show_format -show_streams ./acme-flow-launch.mp4
+```
+
+Do not claim Studio preview or rendering succeeded until the commands complete and `ffprobe` verifies the output streams.
+
+## Mixed-Media Routing, Budget Cap, Approval & Recovery
+
+When a project includes shots that genuinely require generative video:
+
+1. **Estimate budget and inspect routing (dry-run, zero spend):**
+   ```sh
+   node skills/framino-launch/launch.mjs budget ./shots.json --budget-cents 250 --auto-motion
+   node skills/framino-launch/launch.mjs plan ./shots.json --budget-cents 250 --overrides ./overrides.json
+   ```
+   Each shot reports `route` (`reuse` | `motion` | `ai-video` | `blocked`), `reason`, `explanation`, `estimatedCents`, `budgetUsedCents`, `budgetRemainingCents`, and `budgetSharePct`, along with a deterministic SHA-256 `planHash`.
+2. **Stop for user approval:** Present the exact `planHash`, per-shot cost breakdown, total `reservedCents`, and budget cap. Also ensure `production/script.md` and `production/storyboard.md` are approved in `production/manifest.json`.
+3. **Recover before every paid run:**
+   ```sh
+   node skills/framino-launch/launch.mjs recover ./my-project --dry-run
+   node skills/framino-launch/launch.mjs recover ./my-project
+   ```
+4. **Preflight paid calls without bypassing guards:**
+   ```sh
+   node skills/framino-launch/launch.mjs prepare-paid ./my-project ./route-plan.json \
+     --approval ./approval.json --provider <connected-provider> --model <model>
+   ```
+   Follow `skills/framino-production/SKILL.md` to record `beginCall` -> run `openfilm get video` (with user confirmation) -> `succeedCall` / `failCall` -> `record()` -> `assemble()`.
+
+## CLI Quick Reference
+
+| Command | Purpose |
+| --- | --- |
+| `launch.mjs list` | List built-in free motion components (v0.1 compat) |
+| `launch.mjs components list \| search <q>` | Query and search motion components |
+| `launch.mjs preview <component>` | Output standalone HTML page for a component |
+| `launch.mjs validate <spec.json>` | Strict parameter & semver validation |
+| `launch.mjs skills list \| search <q>` | Query and search installed/repo Agent Skills |
+| `launch.mjs skills install \| update \| verify` | Install, update, and verify skill semver + SHA-256 integrity |
+| `launch.mjs workflow <idea> [--out DIR] [--dry-run]` | Run the full 11-stage Agent workflow |
+| `launch.mjs storyboard <idea> [--format markdown]` | Generate structured Storyboard + Route Plan |
+| `launch.mjs plan <shots.json> [--budget-cents N]` | Compute deterministic Route Plan and `planHash` |
+| `launch.mjs budget <shots.json> [--budget-cents N]` | Itemized budget & cost estimate (dry-run) |
+| `launch.mjs create <new-folder> [--dry-run]` | Local template project generation |
+| `launch.mjs status <project-dir>` | Inspect manifest, edits, assets, and ledger state |
+| `launch.mjs recover <project-dir> [--dry-run]` | Crash recovery for Generation Ledger tasks |
+| `launch.mjs prepare-paid <project-dir> <plan.json>` | Dry-run preflight for plan-approved paid shots |
