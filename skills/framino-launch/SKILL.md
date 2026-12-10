@@ -5,7 +5,7 @@ description: Create an editable 30-second local product-launch demo with native 
 
 # Framino Launch Kit (development preview)
 
-Use the existing checkout. Read AGENTS.md and docs/FRAMINO_2_LAUNCH.md before work. This preview ships five free components and one demo template; it is not the paid kit.
+Use the existing checkout. Read AGENTS.md, docs/FRAMINO_2_LAUNCH.md and docs/FRAMINO_COMPONENT_PROTOCOL.md before work. This preview ships five free components and one demo template; it is not the paid kit.
 
 1. Confirm product, audience, aspect ratio, brand color and a real screenshot if available. Ask for verified product claims; never present the template's placeholder metric as a fact.
 2. Run `node skills/framino-launch/launch.mjs list` to inspect the current registry.
