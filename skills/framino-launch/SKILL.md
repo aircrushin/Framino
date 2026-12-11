@@ -5,9 +5,9 @@ description: Produce an editable promotional or product-launch video with Framin
 
 # Framino 2.0 Launch Kit & Agent Workflow
 
-Use this skill when a user asks for a product launch video, SaaS promo, feature walkthrough, or mixed-media campaign video. It runs directly inside the user's own **Codex** or **Claude Code** session with **no standalone LLM runtime**, keeps full `openfilm` CLI compatibility, and defaults to a **zero-paid-API workflow**.
+Use this skill when a user asks for a product launch video, SaaS promo, feature walkthrough, or mixed-media campaign video. It runs directly inside the user's own **Codex** or **Claude Code** session with **no standalone LLM runtime**, keeps full `openfilm` CLI compatibility, and defaults to a **zero-paid-API workflow**. This preview ships five free components and one demo template; it is not the paid kit.
 
-Read `AGENTS.md`, `docs/FRAMINO_2_LAUNCH.md`, and `docs/FRAMINO_INTEGRATION_CONTRACT.md` before changing project files. See `skills/framino-launch/AGENTS_GUIDE.md` for complete Codex and Claude Code invocation examples.
+Read `AGENTS.md`, `docs/FRAMINO_2_LAUNCH.md`, `docs/FRAMINO_COMPONENT_PROTOCOL.md`, and `docs/FRAMINO_INTEGRATION_CONTRACT.md` before changing project files. See `skills/framino-launch/AGENTS_GUIDE.md` for complete Codex and Claude Code invocation examples.
 
 ## Core Principles (Binding)
 
