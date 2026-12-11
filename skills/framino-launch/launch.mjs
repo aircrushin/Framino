@@ -34,7 +34,7 @@ import {
   verifySkillVersion,
 } from './registry.mjs';
 import { planRoutes } from './router.mjs';
-import { currentSessionId, preparePaidPlan, recoverProject } from './ledger-bridge.mjs';
+import { confirmSpend, preparePaidPlan, recoverProject } from './ledger-bridge.mjs';
 import { inspectProjectStatus, runAgentWorkflow } from './workflow.mjs';
 import { filmHtml, readFilmFile, assertStable } from '../../packages/framino-production/src/film.mjs';
 import { readManifest } from '../../packages/framino-production/src/manifest.mjs';
@@ -489,7 +489,10 @@ export async function main(args) {
     });
 
     if (values.format === 'markdown') {
-      return `${result.script.markdown}\n---\n\n${result.storyboard.markdown}`;
+      const markdown = `${result.script.markdown}\n---\n\n${result.storyboard.markdown}`;
+      // A string return hides result.ok from main(), so a failed storyboard would exit 0.
+      if (result.ok === false) throw new Error(markdown);
+      return markdown;
     }
     if (isStoryboardOnly) {
       return {
@@ -562,9 +565,11 @@ export async function main(args) {
     const savedApproval = values.approval ? await readJsonFile(values.approval) : null;
     // A saved approval never confirms a spend. --confirm-spend binds the confirmation to
     // this process, so the same approval file is inert in the next session.
-    const approval = savedApproval && values['confirm-spend']
-      ? { ...savedApproval, providerConfirmation: true, sessionId: currentSessionId() }
-      : savedApproval;
+    let approval = savedApproval;
+    if (savedApproval && values['confirm-spend']) {
+      if (typeof routePlan?.planHash === 'string' && routePlan.planHash) confirmSpend(routePlan.planHash);
+      approval = { ...savedApproval, providerConfirmation: true };
+    }
     // Ensure manifest exists and validates before preparing paid actions
     await readManifest(projectDir);
     return preparePaidPlan(projectDir, routePlan, {

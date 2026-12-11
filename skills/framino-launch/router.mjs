@@ -612,6 +612,7 @@ export function planRoutes(shots, {
       prompt: shot.generation_prompt ?? shot.prompt ?? null,
       duration: shot.duration_sec ?? shot.duration ?? null,
       aspectRatio: shot.aspect_ratio ?? shot.aspectRatio ?? null,
+      resolution: shot.resolution ?? '1080p',
     };
   });
 
@@ -630,6 +631,7 @@ export function planRoutes(shots, {
     prompt: r.prompt ?? null,
     duration: r.duration ?? null,
     aspectRatio: r.aspectRatio ?? null,
+    resolution: r.resolution ?? null,
   }));
   const planHash = computePlanHash({ version: '2.0', budgetCents, reservedCents, fingerprintRows });
 

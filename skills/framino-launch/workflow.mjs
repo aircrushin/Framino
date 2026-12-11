@@ -1004,6 +1004,13 @@ export async function assembleWorkflowProject(targetDir, plan, {
   }
 
   if (!root) throw new Error('A new project directory is required when dryRun is false');
+  for (const route of selection.routePlan.routes) {
+    if (route.route !== 'reuse') continue;
+    const existing = storyboard.shots.find((s) => s.shot_id === route.shot_id)?.existingAsset;
+    if (!isRecord(existing) || typeof existing.path !== 'string' || !existing.path.trim()) {
+      throw new Error(`Reused asset for ${route.shot_id} has no source path; the shot stays out of the project until the file is named.`);
+    }
+  }
   // Refuse overwriting an existing project folder (EEXIST)
   await mkdir(root);
   await mkdir(join(root, 'scenes'));

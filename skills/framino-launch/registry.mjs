@@ -622,11 +622,25 @@ export function computeSkillDigest(folder) {
  */
 export function readSkillLock(mine = mySkillsDir()) {
   const file = join(mine, SKILL_LOCK_FILE);
-  if (!existsSync(file)) return { schemaVersion: 1, skills: {} };
+  // Read the lock directly. existsSync is false for a symlink whose target is unreadable,
+  // and treating that as "no lock" lets an install replace the link. Only a missing file
+  // (ENOENT, including a dangling symlink) is an empty lock.
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    if (isRecord(err) && err.code === 'ENOENT') return { schemaVersion: 1, skills: {} };
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      schemaVersion: 1,
+      skills: {},
+      corrupt: { code: 'corrupt_lock', message: `Skill lock ${file} cannot be read (${message})` },
+    };
+  }
   /** @type {unknown} */
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
+    parsed = JSON.parse(text);
   } catch (err) {
     return {
       schemaVersion: 1,
@@ -996,6 +1010,14 @@ export async function updateSkill(target, {
     // Commit only the skill that passed the version and digest checks above. A source
     // folder can hold several skills, and installing all of them would add skills that
     // were never preflighted.
+    // The uid is a sanitized form of the name, so a front-matter name like `../launch-extra`
+    // still matches the installed skill and would escape this temp directory.
+    if (typeof candidate.name !== 'string' || !/^[A-Za-z0-9._-]+$/.test(candidate.name) || candidate.name === '.' || candidate.name === '..') {
+      throw Object.assign(
+        new Error(`Skill name ${JSON.stringify(candidate.name)} is not a single path segment`),
+        { code: 'invalid_skill_name' },
+      );
+    }
     const stagedSkill = await mkdtemp(join(tmpdir(), 'framino-skill-update-'));
     let updated;
     try {
