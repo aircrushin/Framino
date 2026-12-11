@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node scripts/build.mjs",
+  "outputDirectory": "dist/public",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/skills/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/skills", "destination": "/api/index.mjs" },
+    { "source": "/showcase", "destination": "/api/index.mjs" },
+    { "source": "/pricing", "destination": "/api/index.mjs" },
+    { "source": "/docs", "destination": "/api/index.mjs" },
+    { "source": "/account", "destination": "/api/index.mjs" },
+    { "source": "/launch", "destination": "/api/index.mjs" },
+    { "source": "/checkout/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/og/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/sitemap.xml", "destination": "/api/index.mjs" },
+    { "source": "/robots.txt", "destination": "/api/index.mjs" },
+    { "source": "/", "destination": "/api/index.mjs" }
+  ]
+}
