@@ -214,14 +214,43 @@ const CATEGORY_SCENE_TYPES = Object.freeze({
 });
 
 /**
+ * Turn a catalog field spec into the rule `validateComponentParams` checks against.
+ * @param {string} key
+ * @param {Record<string, any>} spec
+ * @param {unknown} defaultValue
+ */
+function ruleFromCatalogSpec(key, spec, defaultValue) {
+  if (spec.type === 'color') return { type: 'color', format: 'hex6', default: defaultValue };
+  if (spec.type === 'number') {
+    return { type: 'number', min: spec.min ?? -1e9, max: spec.max ?? 1e9, integer: spec.integer === true, default: defaultValue };
+  }
+  if (spec.type === 'asset') {
+    return { type: 'asset-path', allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'], optional: true, default: defaultValue };
+  }
+  if (spec.type === 'boolean') return { type: 'boolean', default: defaultValue };
+  if (spec.type === 'enum') return { type: 'enum', values: Array.isArray(spec.values) ? [...spec.values] : [], default: defaultValue };
+  if (spec.type === 'string') return { type: 'string', maxLength: spec.maxLength ?? (key === 'initials' ? 4 : 160), default: defaultValue };
+  return null;
+}
+
+/**
  * Infer machine-readable prop constraints from a component's default props.
  * Works cleanly with both the current 5 components and future Agent 2 components.
+ * A component that declares its own `schema` wins over inference from the default value.
  * @param {Record<string, any>} def
  */
 function inferPropSchema(def) {
   /** @type {Record<string, Record<string, any>>} */
   const schema = {};
+  const declared = isRecord(def.schema) ? def.schema : {};
   for (const [key, defaultValue] of Object.entries(def.props ?? {})) {
+    if (isRecord(declared[key])) {
+      const ruled = ruleFromCatalogSpec(key, declared[key], defaultValue);
+      if (ruled) {
+        schema[key] = ruled;
+        continue;
+      }
+    }
     if (key === 'background' || key === 'accentColor') {
       schema[key] = { type: 'color', format: 'hex6', default: defaultValue };
     } else if (key === 'value' || typeof defaultValue === 'number') {
@@ -537,6 +566,15 @@ export function validateComponentParams(input, { adapter = defaultRegistryAdapte
             code: 'invalid_asset_path',
             message: `${key} must be empty or a safe project-relative raster path under assets/ (.png, .jpg, .jpeg, .webp)`,
           });
+        }
+      } else if (rule.type === 'boolean') {
+        if (typeof value !== 'boolean') {
+          errors.push({ path: `props.${key}`, code: 'invalid_boolean', message: `${key} must be a boolean` });
+        }
+      } else if (rule.type === 'enum') {
+        const values = Array.isArray(rule.values) ? rule.values : [];
+        if (!values.includes(value)) {
+          errors.push({ path: `props.${key}`, code: 'invalid_enum', message: `${key} must be one of ${values.join(', ')}` });
         }
       } else {
         const maxLen = rule.maxLength ?? (key === 'initials' ? 4 : 160);

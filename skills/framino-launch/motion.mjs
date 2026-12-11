@@ -1,159 +1,188 @@
-// Framino Launch Kit v0.1: native OpenFilm motion pages; no network or paid models.
+// Framino Launch Kit v0.2: public motion component contract, five free native OpenFilm components,
+// and fail-closed loader for controlled private paid-kit distributions.
+// The frozen v1 component protocol (protocol.mjs) stays the boundary other agents integrate against.
+
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
+  SCHEMA_VERSION,
+  VERSION,
+  KIT_VERSION,
   ASPECT_RATIOS,
-  COMPONENT_PROTOCOL_VERSION,
-  MOTION_ENGINE,
-  validateComponentDefinition,
-  validateComponentInstance,
-  validateComponentProps,
-} from './protocol.mjs';
+  CATEGORIES,
+  VIEWPORTS,
+  isRecord,
+  validateScene,
+  buildStandalonePage,
+} from './schema.mjs';
+import {
+  COMPONENT_CATALOG,
+  TEMPLATE_CATALOG,
+  CATEGORY_COUNTS,
+  getComponentMeta,
+  getTemplateMeta,
+  listCatalog,
+} from './catalog.mjs';
+import { FREE_RENDERERS } from './free-components.mjs';
+import { COMPONENT_PROTOCOL_VERSION, MOTION_ENGINE } from './protocol.mjs';
 
-export const VERSION = '0.1.0';
-const ratios = ASPECT_RATIOS;
-const base = { title: 'Introducing Framino', subtitle: 'From idea to film.', background: '#F5F7F1', accentColor: '#64836D' };
-const definitions = [
-  ['title-reveal', 'typography', 5, {}, 'A restrained editorial title with a moving rule.'],
-  ['metric-count', 'data', 5, { value: 100, unit: '%' }, 'An animated metric with a progress accent.'],
-  ['product-browser-reveal', 'product', 8, { screenshot: '', label: 'Your product' }, 'A browser frame with an optional local product screenshot.'],
-  ['brand-reveal', 'branding', 5, { initials: 'F' }, 'A brand monogram with a geometric reveal.'],
-  ['cta-card', 'cta', 5, { action: 'Get started' }, 'A closing headline with a call to action.'],
-];
-export const registry = Object.freeze(definitions.map(([id, category, duration, extra, description]) => {
-  const definition = Object.freeze({
-    id, category, duration, description, version: VERSION, engine: MOTION_ENGINE, editable: true,
-    aspectRatios: ratios, access: 'free', props: Object.freeze({ ...base, ...extra }),
-  });
-  return validateComponentDefinition(definition);
-}));
+export {
+  SCHEMA_VERSION,
+  VERSION,
+  KIT_VERSION,
+  ASPECT_RATIOS,
+  CATEGORIES,
+  VIEWPORTS,
+  COMPONENT_CATALOG as catalog,
+  TEMPLATE_CATALOG as templateCatalog,
+  CATEGORY_COUNTS,
+  getComponentMeta,
+  getTemplateMeta,
+  listCatalog,
+};
 
-const isRecord = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const validDuration = x => Number.isFinite(x) && x >= 0.5 && x <= 120 && Math.round(x * 1000) / 1000 === x;
-export function component(id) {
-  const found = registry.find(item => item.id === id);
-  if (!found) throw new Error('Unknown motion component: ' + id);
-  return found;
+// Public repository registry ships ONLY the five free components.
+export const registry = Object.freeze(
+  COMPONENT_CATALOG.filter((item) => item.access === 'free'),
+);
+
+const FREE_IDS = new Set(registry.map((item) => item.id));
+const PAID_COMPONENT_IDS = new Set(
+  COMPONENT_CATALOG.filter((item) => item.access === 'paid').map((item) => item.id),
+);
+const PAID_TEMPLATE_IDS = new Set(
+  TEMPLATE_CATALOG.filter((item) => item.access === 'paid').map((item) => item.id),
+);
+
+const privateRenderers = new Map();
+const privateTemplates = new Map();
+let loadedPackInfo = null;
+
+function paidPackError(kind, id) {
+  const err = new Error(
+    `Paid ${kind} "${id}" is not installed in the public repository. `
+    + 'Load a controlled local Framino Launch Kit private pack via loadPrivatePack(path), --pack <path>, or FRAMINO_LAUNCH_PACK.',
+  );
+  err.code = 'PAID_PACK_REQUIRED';
+  return err;
 }
+
+export function registerPrivatePack(pack) {
+  if (!isRecord(pack)) throw new TypeError('Private pack must export an object');
+  if (pack.schemaVersion !== SCHEMA_VERSION) {
+    throw new Error(
+      `Incompatible private pack schemaVersion: expected ${SCHEMA_VERSION}, got ${String(pack.schemaVersion)}`,
+    );
+  }
+  if (!isRecord(pack.renderers) || !isRecord(pack.templates)) {
+    throw new TypeError('Private pack must provide renderers and templates objects');
+  }
+
+  const nextRenderers = new Map();
+  for (const [id, fn] of Object.entries(pack.renderers)) {
+    if (FREE_IDS.has(id)) throw new Error(`Private pack cannot override free component: ${id}`);
+    if (!PAID_COMPONENT_IDS.has(id)) throw new Error(`Private pack contains unknown paid component: ${id}`);
+    if (typeof fn !== 'function') throw new TypeError(`Renderer for ${id} must be a function`);
+    nextRenderers.set(id, fn);
+  }
+
+  const nextTemplates = new Map();
+  for (const [id, fn] of Object.entries(pack.templates)) {
+    if (id === 'saas-product-launch') throw new Error('Private pack cannot override free template: saas-product-launch');
+    if (!PAID_TEMPLATE_IDS.has(id)) throw new Error(`Private pack contains unknown paid template: ${id}`);
+    if (typeof fn !== 'function') throw new TypeError(`Template builder for ${id} must be a function`);
+    nextTemplates.set(id, fn);
+  }
+
+  privateRenderers.clear();
+  for (const [k, v] of nextRenderers) privateRenderers.set(k, v);
+  privateTemplates.clear();
+  for (const [k, v] of nextTemplates) privateTemplates.set(k, v);
+
+  loadedPackInfo = Object.freeze({
+    loaded: true,
+    packVersion: typeof pack.packVersion === 'string' ? pack.packVersion : KIT_VERSION,
+    schemaVersion: pack.schemaVersion,
+    componentsLoaded: privateRenderers.size,
+    templatesLoaded: privateTemplates.size,
+  });
+  return loadedPackInfo;
+}
+
+export async function loadPrivatePack(packPath) {
+  if (typeof packPath !== 'string' || !packPath.trim()) {
+    throw new TypeError('Private pack path must be a non-empty local file path');
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(packPath)) {
+    throw new TypeError('Private pack path must be a local filesystem path, not a URL');
+  }
+  const absPath = resolve(packPath);
+  const mod = await import(pathToFileURL(absPath).href);
+  const pack = isRecord(mod.default) ? mod.default : mod;
+  return registerPrivatePack(pack);
+}
+
+export function clearPrivatePack() {
+  privateRenderers.clear();
+  privateTemplates.clear();
+  loadedPackInfo = null;
+}
+
+export function getPrivatePackStatus() {
+  if (loadedPackInfo) return loadedPackInfo;
+  return Object.freeze({
+    loaded: false,
+    packVersion: null,
+    schemaVersion: SCHEMA_VERSION,
+    componentsLoaded: 0,
+    templatesLoaded: 0,
+  });
+}
+
+export function hasRenderer(id) {
+  return Object.hasOwn(FREE_RENDERERS, id) || privateRenderers.has(id);
+}
+
+export function hasTemplate(id) {
+  return id === 'saas-product-launch' || privateTemplates.has(id);
+}
+
+export function listInstalledComponents() {
+  return COMPONENT_CATALOG.filter((item) => hasRenderer(item.id));
+}
+
+export function listInstalledTemplates() {
+  return TEMPLATE_CATALOG.filter((item) => hasTemplate(item.id));
+}
+
+// Returns an installed, runnable component definition (free, or loaded via controlled private pack).
+export function component(id) {
+  const meta = getComponentMeta(id);
+  if (!hasRenderer(id)) throw paidPackError('motion component', id);
+  return meta;
+}
+
+// Validates any scene against the shared 30-component public contract.
+// A pinned version must match the catalog exactly, which is the frozen protocol rule.
 export function normalizeScene(input) {
   if (!isRecord(input)) throw new TypeError('Expected a motion scene');
-  const def = component(input.id);
-  const duration = input.duration ?? def.duration;
-  const aspectRatio = input.aspectRatio ?? '16:9';
-  if (!validDuration(duration)) throw new RangeError('Duration must be 0.5–120 seconds, to the millisecond');
-  if (!ratios.includes(aspectRatio)) throw new RangeError('Unsupported aspect ratio');
+  const def = getComponentMeta(input.id);
   if (input.version !== undefined && input.version !== def.version) {
     throw new Error(`Component ${def.id} requires version ${def.version}`);
   }
-  const overrides = input.props ?? {};
-  if (!isRecord(overrides)) throw new TypeError('Expected props object');
-  const props = { ...def.props, ...overrides };
-  validateComponentProps(props, def);
-  const instance = { id: def.id, version: def.version, duration, aspectRatio, props };
-  validateComponentInstance(instance, def);
-  return instance;
+  return validateScene(def, input);
 }
 
-const escapeJSON = value => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-
-// This function is serialized into a standalone page. It must not close over module state.
-function pageRuntime() {
-  const { id, duration, props: p } = JSON.parse(document.getElementById('scene-data').textContent);
-  const $ = id => document.getElementById(id);
-  const root = $('stage');
-  const headline = $('headline');
-  const subtitle = $('subtitle');
-  const visual = $('visual');
-  const marker = $('marker');
-  const progress = $('progress');
-  root.dataset.component = id;
-  root.style.setProperty('--bg', p.background);
-  root.style.setProperty('--accent', p.accentColor);
-  headline.textContent = p.title;
-  subtitle.textContent = p.subtitle;
-  const add = (tag, cls, value, parent = visual) => {
-    const el = document.createElement(tag);
-    el.className = cls;
-    if (value !== undefined) el.textContent = value;
-    parent.append(el);
-    return el;
-  };
-  let number, image;
-  if (id === 'metric-count') {
-    number = add('div', 'metric', '0');
-    add('div', 'unit', p.unit);
-  } else if (id === 'product-browser-reveal') {
-    const browser = add('div', 'browser');
-    add('div', 'browser-top', p.label, browser);
-    if (p.screenshot) {
-      image = add('img', 'screenshot', undefined, browser);
-      image.alt = p.label;
-      image.src = '../' + p.screenshot;
-    } else {
-      const empty = add('div', 'placeholder', undefined, browser);
-      add('span', 'placeholder-label', 'Product preview', empty);
-      add('span', 'placeholder-line', undefined, empty);
-      add('span', 'placeholder-line short', undefined, empty);
-    }
-  } else if (id === 'brand-reveal') {
-    add('div', 'monogram', p.initials);
-  } else if (id === 'cta-card') {
-    add('div', 'action', p.action + '  ↗');
-  } else {
-    add('div', 'rule');
-  }
-  const clamp = x => Math.max(0, Math.min(1, x));
-  const ease = x => 1 - Math.pow(1 - clamp(x), 3);
-  const ready = image ? image.decode() : Promise.resolve();
-  window.film = {
-    duration, ready,
-    frame(t) {
-      const time = Math.max(0, Math.min(duration, t));
-      const enter = ease(time / Math.min(0.8, duration / 2));
-      const next = ease((time - 0.12) / Math.min(0.85, duration / 2));
-      headline.style.opacity = String(enter);
-      headline.style.transform = 'translateY(' + (1-enter)*28 + 'px)';
-      subtitle.style.opacity = String(next);
-      subtitle.style.transform = 'translateY(' + (1-next)*16 + 'px)';
-      visual.style.opacity = String(next);
-      visual.style.transform = 'translateY(' + (1-next)*24 + 'px) scale(' + (0.94 + next*0.06) + ')';
-      marker.style.transform = 'scaleX(' + enter + ')';
-      progress.style.transform = 'scaleX(' + clamp(time / duration) + ')';
-      if (number) number.textContent = String(Math.round(p.value * ease(time / Math.min(1.8, duration))));
-    },
-  };
-  window.film.frame(0);
-}
-const styles = [
-  '*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden}',
-  'body{font-family:system-ui,-apple-system,sans-serif;color:#202321}',
-  '#stage{position:relative;display:flex;flex-direction:column;justify-content:center;gap:2.5vmin;width:100%;height:100%;padding:8vmin 10vmin;background:var(--bg);overflow:hidden}',
-  '#marker{height:0.6vmin;width:10vmin;background:var(--accent);transform-origin:left;border-radius:2px}',
-  '#headline{font-size:clamp(24px,8vmin,130px);font-weight:750;letter-spacing:-0.055em;line-height:1.02;overflow-wrap:anywhere;margin:0}',
-  '#subtitle{font-size:3.5vmin;line-height:1.35;max-width:90%;overflow-wrap:anywhere;margin:0}',
-  '#visual{display:flex;align-items:center;gap:2vmin;max-width:100%;min-width:0;transform-origin:center}',
-  '#progress{position:absolute;bottom:0;left:0;width:100%;height:0.5vmin;transform-origin:left;background:var(--accent)}',
-  '.metric{font-size:18vmin;font-weight:800;letter-spacing:-0.07em;color:var(--accent);line-height:1}',
-  '.unit{font-size:6vmin;font-weight:650}',
-  '.browser{width:min(100%,94vmin);background:#fff;border:1px solid #CDD4CD;border-radius:1.8vmin;overflow:hidden;box-shadow:0 2vmin 6vmin #0002}',
-  '.browser-top{background:#E3E9E2;padding:1.5vmin 2vmin;font-size:2vmin;font-weight:600;overflow-wrap:anywhere}',
-  '.screenshot{display:block;width:100%;height:38vmin;object-fit:contain;background:#fff}',
-  '.placeholder{padding:4vmin;min-height:24vmin;display:grid;gap:2vmin;align-content:center;background:#F4F7F3}',
-  '.placeholder-label{font-size:3vmin;font-weight:650}.placeholder-line{height:1.4vmin;background:#CEDBD0;border-radius:5px;width:75%}.short{width:48%}',
-  '.monogram{background:var(--accent);color:#fff;width:16vmin;height:16vmin;border-radius:4vmin;display:grid;place-items:center;font-size:9vmin;font-weight:800}',
-  '.action{background:var(--accent);color:#fff;font-size:4vmin;font-weight:700;padding:2.2vmin 4vmin;border-radius:1.4vmin;overflow-wrap:anywhere;max-width:100%}',
-  '.rule{height:1vmin;width:36vmin;background:var(--accent);border-radius:4px}',
-  '@media (orientation:portrait){#stage{padding:10vmin;gap:4vmin}#headline{font-size:11vmin}#subtitle{font-size:5vmin}.browser{width:100%}.screenshot{height:45vmin}}',
-].join('\n');
-
+// Renders a deterministic, CSP-strict standalone OpenFilm page.
+// Paid components fail closed unless a controlled local private pack is loaded.
 export function renderPage(input) {
   const scene = normalizeScene(input);
-  const viewport = scene.aspectRatio === '16:9' ? 'width=1920, height=1080' : 'width=1080, height=1920';
-  return '<!doctype html>\n<html lang="en"><meta charset="utf-8"><meta name="viewport" content="' + viewport +
-    '"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src \'self\'; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">' +
-    '<style>' + styles + '</style><body><main id="stage"><div id="marker"></div><h1 id="headline"></h1><p id="subtitle"></p><div id="visual"></div><div id="progress"></div></main>' +
-    '<script id="scene-data" type="application/json">' + escapeJSON(scene) + '</script><script>(' + pageRuntime.toString() + ')();</script></body></html>\n';
+  const renderer = FREE_RENDERERS[scene.id] ?? privateRenderers.get(scene.id);
+  if (!renderer) throw paidPackError('motion component', scene.id);
+  return renderer(scene, { buildStandalonePage });
 }
 
-/** The stable adapter consumed by component browsers, Studio integrations and agent tooling. */
+/** The frozen v1 boundary consumed by component browsers, Studio integrations and agent tooling. */
 export const motionAdapter = Object.freeze({
   protocolVersion: COMPONENT_PROTOCOL_VERSION,
   engine: MOTION_ENGINE,
@@ -163,14 +192,145 @@ export const motionAdapter = Object.freeze({
   render: renderPage,
 });
 
-export function launchTemplate({ aspectRatio = '16:9', product = 'Framino', screenshot = '', accentColor = '#64836D' } = {}) {
+function safeSlug(product) {
+  const cleaned = String(product || 'framino').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24);
+  return cleaned || 'framino';
+}
+
+function safeInitials(product) {
+  const cleaned = String(product || 'FR').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
+  return cleaned || 'FR';
+}
+
+function trimText(value, max) {
+  const text = String(value ?? '');
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+// Free template: 6 scenes, 30 seconds total, 16:9 and 9:16, zero paid dependencies.
+export function launchTemplate({
+  aspectRatio = '16:9',
+  product = 'Framino',
+  screenshot = '',
+  accentColor = '#64836D',
+  background,
+} = {}) {
+  const name = trimText(product || 'Framino', 48);
+  const slug = safeSlug(name);
+  const lightBg = background ?? '#F5F7F1';
+  const darkBg = background ?? '#0E1110';
   const scenes = [
-    { id:'brand-reveal', duration:4, props:{ title:product, subtitle:'Meet a better way to create.', initials:product.slice(0,2) } },
-    { id:'title-reveal', duration:5, props:{ title:'From idea to film.', subtitle:'Make your next launch easier.' } },
-    { id:'product-browser-reveal', duration:8, props:{ title:'Your workflow, in one place.', subtitle:product, label:product, screenshot } },
-    { id:'metric-count', duration:4, props:{ title:'Made for creative control.', subtitle:'Demo metric: replace with your verified data.', value:100, unit:'%' } },
-    { id:'title-reveal', duration:5, props:{ title:'Create freely.', subtitle:'Keep every output editable.' } },
-    { id:'cta-card', duration:4, props:{ title:'Get started with ' + product, subtitle:'Make something worth sharing.', action:'Explore the toolkit' } },
+    {
+      id: 'brand-reveal',
+      duration: 4,
+      props: {
+        eyebrow: 'LAUNCH FILM',
+        title: name,
+        subtitle: 'Meet a better way to create.',
+        initials: safeInitials(name),
+        background: darkBg,
+      },
+    },
+    {
+      id: 'title-reveal',
+      duration: 5,
+      props: {
+        eyebrow: 'THE SHIFT',
+        title: 'From idea to film.',
+        subtitle: 'Make your next launch sharper, faster, and fully editable.',
+        align: 'left',
+        background: lightBg,
+      },
+    },
+    {
+      id: 'product-browser-reveal',
+      duration: 8,
+      props: {
+        eyebrow: 'PRODUCT TOUR',
+        title: 'Your workflow, in one place.',
+        subtitle: 'Arrange scenes, tune timing, and keep every frame deterministic.',
+        label: name,
+        url: 'app.' + slug + '.dev/studio',
+        screenshot,
+        background: darkBg,
+      },
+    },
+    {
+      id: 'metric-count',
+      duration: 4,
+      props: {
+        eyebrow: 'CREATIVE CONTROL',
+        title: 'Made for creative control.',
+        subtitle: 'Demo metric: replace with your verified data.',
+        value: 100,
+        unit: '%',
+        delta: 'Local render · Editable timeline',
+        background: lightBg,
+      },
+    },
+    {
+      id: 'title-reveal',
+      duration: 5,
+      props: {
+        eyebrow: 'NO LOCK-IN',
+        title: 'Create freely.',
+        subtitle: 'Keep every scene, override, and export in your own folder.',
+        align: 'center',
+        background: darkBg,
+      },
+    },
+    {
+      id: 'cta-card',
+      duration: 4,
+      props: {
+        eyebrow: 'START TODAY',
+        title: trimText('Get started with ' + name, 120),
+        subtitle: 'Make something worth sharing.',
+        action: 'Explore the toolkit',
+        url: slug + '.dev',
+        background: lightBg,
+      },
+    },
   ];
-  return scenes.map(scene => normalizeScene({ ...scene, aspectRatio, props:{ ...scene.props, accentColor } }));
+  return scenes.map((scene) =>
+    normalizeScene({
+      ...scene,
+      aspectRatio,
+      props: { ...scene.props, accentColor },
+    }),
+  );
+}
+
+// Builds any template (free saas-product-launch, or one of the 4 paid templates when a private pack is loaded).
+export function buildTemplate(templateId = 'saas-product-launch', options = {}) {
+  const meta = getTemplateMeta(templateId);
+  const aspectRatio = options.aspectRatio ?? '16:9';
+  if (!ASPECT_RATIOS.includes(aspectRatio)) {
+    throw new RangeError('Unsupported aspect ratio: ' + aspectRatio);
+  }
+  if (templateId === 'saas-product-launch') {
+    const scenes = launchTemplate({ ...options, aspectRatio });
+    const duration = Math.round(scenes.reduce((sum, s) => sum + s.duration, 0) * 1000) / 1000;
+    return { template: meta, aspectRatio, duration, scenes, overlays: [] };
+  }
+  const builder = privateTemplates.get(templateId);
+  if (!builder) throw paidPackError('video template', templateId);
+  const raw = builder({ ...options, aspectRatio, normalizeScene });
+  if (!isRecord(raw) || !Array.isArray(raw.scenes) || raw.scenes.length === 0) {
+    throw new Error(`Private template "${templateId}" returned an invalid scene list`);
+  }
+  const scenes = raw.scenes.map((scene) => normalizeScene({ ...scene, aspectRatio }));
+  const overlays = (raw.overlays ?? []).map((entry) => {
+    if (!isRecord(entry) || !Number.isFinite(entry.at) || entry.at < 0) {
+      throw new TypeError(`Invalid overlay entry in template "${templateId}"`);
+    }
+    const scene = normalizeScene({ ...entry.scene, aspectRatio });
+    const def = getComponentMeta(scene.id);
+    if (!def.composable.overlay) {
+      throw new TypeError(`Overlay clip "${scene.id}" must be an overlay-capable component`);
+    }
+    return { at: Math.round(entry.at * 1000) / 1000, scene };
+  });
+  const duration = Math.round(scenes.reduce((sum, s) => sum + s.duration, 0) * 1000) / 1000;
+  return { template: meta, aspectRatio, duration, scenes, overlays };
 }

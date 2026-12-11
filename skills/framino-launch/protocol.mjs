@@ -23,6 +23,35 @@ function fail(message) {
   throw new TypeError(message);
 }
 
+const RULED_TYPES = new Set(['boolean', 'enum', 'number']);
+
+/**
+ * A boolean, a closed enum, or a bounded number is typed by its schema rule. Everything else keeps
+ * the original prop rules: colors, the metric named `value`, a raster asset, and bounded text.
+ * @param {unknown} value
+ * @param {unknown} rule
+ * @returns {string | null} the failure reason, or null when the value matches the rule
+ */
+function schemaRuleFailure(value, rule) {
+  if (!isRecord(rule)) return null;
+  if (rule.type === 'boolean') return typeof value === 'boolean' ? null : 'expected a boolean';
+  if (rule.type === 'enum') {
+    const values = Array.isArray(rule.values) ? rule.values : [];
+    if (values.length === 0 || !values.every((item) => typeof item === 'string' && item.length > 0)) {
+      return 'enum rule needs string values';
+    }
+    return values.includes(value) ? null : `expected one of ${values.join(', ')}`;
+  }
+  if (rule.type === 'number') {
+    const min = typeof rule.min === 'number' ? Math.max(rule.min, -1e9) : -1e9;
+    const max = typeof rule.max === 'number' ? Math.min(rule.max, 1e9) : 1e9;
+    if (!Number.isFinite(value) || value < min || value > max) return 'expected a finite number within range';
+    if (rule.integer === true && !Number.isInteger(value)) return 'expected an integer';
+    return null;
+  }
+  return null;
+}
+
 /**
  * Validate one registry entry. The returned object is the same object supplied by the caller so a registry can
  * freeze it once, while callers that consume JSON can use this as the protocol gate.
@@ -51,7 +80,11 @@ export function validateComponentDefinition(definition) {
   }
   if (!COMPONENT_ACCESS.includes(definition.access)) fail(`Invalid access for ${definition.id}`);
   if (!isRecord(definition.props)) fail(`Component ${definition.id} needs default props`);
+  const schema = isRecord(definition.schema) ? definition.schema : {};
   for (const [key, value] of Object.entries(definition.props)) {
+    const ruled = schemaRuleFailure(value, schema[key]);
+    if (ruled === null && isRecord(schema[key]) && RULED_TYPES.has(schema[key].type)) continue;
+    if (ruled !== null) fail(`Invalid prop ${key} for ${definition.id}: ${ruled}`);
     if (key === 'background' || key === 'accentColor') {
       if (!isColor(value)) fail(`Invalid color prop ${key} for ${definition.id}`);
     } else if (key === 'value') {
@@ -102,7 +135,11 @@ export function validateComponentProps(props, definition) {
   for (const key of Object.keys(props)) {
     if (!Object.hasOwn(definition.props, key)) fail(`Unknown prop: ${key}`);
   }
+  const schema = isRecord(definition.schema) ? definition.schema : {};
   for (const [key, value] of Object.entries(props)) {
+    const ruled = schemaRuleFailure(value, schema[key]);
+    if (ruled === null && isRecord(schema[key]) && RULED_TYPES.has(schema[key].type)) continue;
+    if (ruled !== null) fail(`${ruled}: ${key}`);
     if (key === 'background' || key === 'accentColor') {
       if (!isColor(value)) fail(`Expected six-digit hex color: ${key}`);
     } else if (key === 'value') {
