@@ -1,5 +1,6 @@
 // Framino Launch Kit v0.2: public motion component contract, five free native OpenFilm components,
 // and fail-closed loader for controlled private paid-kit distributions.
+// The frozen v1 component protocol (protocol.mjs) stays the boundary other agents integrate against.
 
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +24,7 @@ import {
   listCatalog,
 } from './catalog.mjs';
 import { FREE_RENDERERS } from './free-components.mjs';
+import { COMPONENT_PROTOCOL_VERSION, MOTION_ENGINE } from './protocol.mjs';
 
 export {
   SCHEMA_VERSION,
@@ -161,9 +163,13 @@ export function component(id) {
 }
 
 // Validates any scene against the shared 30-component public contract.
+// A pinned version must match the catalog exactly, which is the frozen protocol rule.
 export function normalizeScene(input) {
   if (!isRecord(input)) throw new TypeError('Expected a motion scene');
   const def = getComponentMeta(input.id);
+  if (input.version !== undefined && input.version !== def.version) {
+    throw new Error(`Component ${def.id} requires version ${def.version}`);
+  }
   return validateScene(def, input);
 }
 
@@ -175,6 +181,16 @@ export function renderPage(input) {
   if (!renderer) throw paidPackError('motion component', scene.id);
   return renderer(scene, { buildStandalonePage });
 }
+
+/** The frozen v1 boundary consumed by component browsers, Studio integrations and agent tooling. */
+export const motionAdapter = Object.freeze({
+  protocolVersion: COMPONENT_PROTOCOL_VERSION,
+  engine: MOTION_ENGINE,
+  registry,
+  resolve: component,
+  normalize: normalizeScene,
+  render: renderPage,
+});
 
 function safeSlug(product) {
   const cleaned = String(product || 'framino').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24);

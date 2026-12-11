@@ -30,9 +30,9 @@ Day 1–2: contracts and compatibility. Day 3–5: first components, routing and
 
 ## Status of this change
 
-Implemented: five free component definitions and standalone HTML page rendering, one six-shot/30-second native demo template, local project creation, dry-run scene routing, an agent skill, and unit/integration test source. No external model is invoked by this preview. No new runtime or dependencies. Both aspect ratios are represented. Product screenshot is optional; when omitted the page is labeled as a preview placeholder. The demo metric is explicitly marked for replacement by verified data.
+Implemented: five free component definitions and standalone HTML page rendering, one six-shot/30-second native demo template, local project creation, dry-run scene routing, an agent skill, and unit/integration test source. The versioned component protocol is frozen in `docs/FRAMINO_COMPONENT_PROTOCOL.md`, enforced by `skills/framino-launch/protocol.mjs`, and exposed to consumers through the `motionAdapter` interface. No external model is invoked by this preview. No new runtime or dependencies. Both aspect ratios are represented. Product screenshot is optional; when omitted the page is labeled as a preview placeholder. The demo metric is explicitly marked for replacement by verified data.
 
-Files: skills/framino-launch/{motion,router,launch}.mjs and SKILL.md; packages/framino-production/test/launch-foundation.test.mjs; this execution contract. Existing editor, serializer and Phase 2 manifest untouched.
+Files: `skills/framino-launch/{motion,router,launch,protocol}.mjs` and `SKILL.md`; `packages/framino-production/test/{launch-foundation,launch-chromium}.test.mjs`; `docs/FRAMINO_COMPONENT_PROTOCOL.md`; this execution contract. Existing editor, serializer and Phase 2 manifest untouched.
 
 Run from repo root (Node 22.18+, existing dependencies, Chromium and ffmpeg):
 ```sh
@@ -44,7 +44,24 @@ corepack pnpm typecheck
 node scripts/audit-public.mjs
 ```
 
-Then open my-launch in native Studio and run the existing look/render commands from that folder, verify with ffprobe. The new test suite has NOT been executed in the connector environment (no checkout/network-capable runtime). Browser rendering, frame determinism in Chromium, UI integration, commercial licensing and payment are unverified. Do not merge/release on this report alone.
+Then open my-launch in native Studio and run the existing look/render commands from that folder, verify with ffprobe. The issue #2 engine gates were executed on 2026-12-11.
+
+## Issue #2 verification
+
+The HyperFrames comparison and license review are recorded in `docs/FRAMINO_COMPONENT_PROTOCOL.md`. HyperFrames uses Apache-2.0 and a separate composition/runtime model. Framino keeps the native OpenFilm `film.html` and `window.film.frame(t)` surfaces, so no HyperFrames dependency was added.
+
+| Command | Result |
+| --- | --- |
+| `node --test packages/framino-production/test/launch-foundation.test.mjs packages/framino-production/test/launch-chromium.test.mjs` | **8 pass, 0 fail** |
+| `node scripts/audit-public.mjs` | **No findings, 2882 files** |
+| `pnpm typecheck` | **4 workspace projects pass** (`packages/framino-production`, `packages/openfilm`, `packages/shared`, `apps/desktop`) |
+| `openfilm look --count 3` on a generated 16:9 project | **3 frames drawn twice in shuffled orders, same picture** |
+| `openfilm render --fps 30 --workers 1` on the same project | **900 frames, 30s, 1920×1080, h264_videotoolbox** |
+| `ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_frames,duration -of json project.mp4` | **H.264, 1920×1080, yuv420p, 30/1, 900 frames, 30.000000s** |
+
+The Chromium test covers `title-reveal`, `metric-count` and `brand-reveal`. Each page is requested at repeated and out-of-order times and the repeated DOM frame is identical. The generated film's `openfilm look` run also drew shuffled frames with the same picture. The render is a local `agent-code` demo and remains marked `data-framino-test="true"`. It contains no model-generated or commercial asset.
+
+The machine reports Node `v22.16.0`, below the repository's declared `>=22.18` requirement. The direct `pnpm typecheck` run passed with pnpm `9.15.9`. The literal `corepack pnpm typecheck` wrapper is affected by this checkout's environment selecting a nested pnpm `11.0.9`, so it exits before typechecking. No repository file or lockfile was changed to work around that host issue.
 
 ## Release gates (all must be demonstrated, not assumed)
 

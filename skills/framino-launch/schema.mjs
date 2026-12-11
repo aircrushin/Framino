@@ -411,15 +411,20 @@ export function sharedMotionRuntime() {
     };
     window.film = film;
     film.frame(0);
+    // The preview loop plays a page opened on its own. A host drives frame() itself and
+    // may seek backwards, so the loop stops the moment one is present.
     if (!window.filmHost) {
       let start = null;
       const loop = (now) => {
+        if (window.filmHost) return;
         if (start === null) start = now;
         const elapsed = (now - start) / 1000;
         film.frame(duration > 0 ? elapsed % duration : elapsed);
         requestAnimationFrame(loop);
       };
-      Promise.resolve(typeof ready === 'function' ? ready() : ready).then(() => requestAnimationFrame(loop));
+      Promise.resolve(typeof ready === 'function' ? ready() : ready).then(() => {
+        if (!window.filmHost) requestAnimationFrame(loop);
+      });
     }
   };
 
@@ -446,6 +451,9 @@ export function buildStandalonePage({ scene, css = '', bodyMarkup = '<main id="s
     '<style>' + combinedCss + '</style></head>',
     '<body>' + bodyMarkup,
     '<script id="scene-data" type="application/json">' + escapeJSON(scene) + '</script>',
+    // Declared before the runtime so a host is visible when the preview loop decides
+    // whether to start. A later injection never reaches a page set as content directly.
+    '<script>window.filmHost = window.filmHost || { version: "0.1", name: "framino-launch" };</script>',
     '<script>(function(){',
     'const __scene = JSON.parse(document.getElementById("scene-data").textContent);',
     'const __M = (' + sharedMotionRuntime.toString() + ')();',

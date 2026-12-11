@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { registry, normalizeScene, renderPage, launchTemplate } from '../../../skills/framino-launch/motion.mjs';
+import { motionAdapter, registry, normalizeScene, renderPage, launchTemplate } from '../../../skills/framino-launch/motion.mjs';
+import { COMPONENT_PROTOCOL_VERSION, validateComponentDefinition } from '../../../skills/framino-launch/protocol.mjs';
 import { planRoutes } from '../../../skills/framino-launch/router.mjs';
 import { createLaunchProject } from '../../../skills/framino-launch/launch.mjs';
 import { readFilmFile, filmHtml } from '../src/film.mjs';
@@ -20,6 +21,19 @@ test('free registry contains five unique versioned, editable components', () => 
       assert.match(renderPage(scene),/window\.film/);
     }
   }
+});
+test('component protocol and native adapter are frozen before consumers integrate', () => {
+  assert.equal(motionAdapter.protocolVersion, COMPONENT_PROTOCOL_VERSION);
+  assert.equal(motionAdapter.engine, 'motion');
+  assert.equal(motionAdapter.resolve('title-reveal').id, 'title-reveal');
+  assert.equal(Object.isFrozen(motionAdapter), true);
+  assert.equal(Object.isFrozen(motionAdapter.registry), true);
+  for (const definition of registry) {
+    assert.equal(validateComponentDefinition(definition), definition);
+    assert.equal(Object.isFrozen(definition), true);
+    assert.equal(Object.isFrozen(definition.props), true);
+  }
+  assert.throws(() => normalizeScene({ id: 'title-reveal', version: '0.0.1' }), /requires version/);
 });
 test('schema rejects unsafe or invalid props, duration and ratios', () => {
   for(const input of [
