@@ -988,3 +988,111 @@ test('an in-flight reversal is stored before its Stripe lookup and blocks an ove
     await srv.close();
   }
 });
+
+test('a full reversal backlog keeps every unapplied reversal and refuses a new one', async () => {
+  const stripeSecret = randomBytes(24).toString('hex');
+  /** @type {typeof fetch} */
+  const mockFetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/v1/payment_intents/pi_keep')) {
+      return new Response(JSON.stringify({ id: 'pi_keep', latest_charge: 'ch_keep' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const id = 'cs_keep';
+    return new Response(JSON.stringify({ id, url: `https://checkout.stripe.com/c/pay/${id}` }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const srv = await startCommerceServer({
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'stripe',
+    STRIPE_SECRET_KEY: ['sk', 'test', 'fixture', 'backlog'].join('_'),
+    STRIPE_WEBHOOK_SECRET: stripeSecret,
+  }, mockFetch);
+
+  /** @param {Record<string, unknown>} payload */
+  function postStripe(payload) {
+    const raw = JSON.stringify(payload);
+    return fetch(`${srv.baseUrl}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'stripe-signature': signStripeWebhook(raw, stripeSecret),
+      },
+      body: raw,
+    });
+  }
+
+  try {
+    const recordedAt = new Date().toISOString();
+    /** @param {string} eventId @param {string} paymentIntent @param {string} chargeId */
+    const reversal = (eventId, paymentIntent, chargeId) => ({
+      key: `stripe:${eventId}`,
+      provider: 'stripe',
+      eventId,
+      action: /** @type {'refunded'} */ ('refunded'),
+      orderId: '',
+      providerPaymentId: paymentIntent,
+      providerChargeId: chargeId,
+      mode: /** @type {'test'} */ ('test'),
+      recordedAt,
+    });
+    assert.equal(srv.app.store.savePendingReversal(reversal('evt_keep', 'pi_keep', 'ch_keep')), true);
+    for (let i = 1; i < 1000; i += 1) {
+      assert.equal(
+        srv.app.store.savePendingReversal(reversal(`evt_fill_${i}`, `pi_fill_${i}`, `ch_fill_${i}`)),
+        true,
+      );
+    }
+    assert.equal(srv.app.store.savePendingReversal(reversal('evt_keep', 'pi_keep', 'ch_keep')), true);
+    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1000);
+    assert.equal(srv.app.store.savePendingReversal(reversal('evt_direct_overflow', 'pi_direct', 'ch_direct')), false);
+    assert.ok(srv.app.store.state.pendingReversals['stripe:evt_keep']);
+
+    const overflow = await postStripe({
+      id: 'evt_overflow',
+      type: 'charge.refunded',
+      livemode: false,
+      data: { object: { id: 'ch_overflow', payment_intent: 'pi_overflow' } },
+    });
+    assert.equal(overflow.status, 503);
+    assert.equal((await overflow.json()).code, 'reversal_backlog');
+    assert.equal(srv.app.store.getWebhookEvent('stripe', 'evt_overflow'), null);
+    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1000);
+    assert.ok(srv.app.store.state.pendingReversals['stripe:evt_keep']);
+
+    const checkout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email: 'keep@example.com', idempotencyKey: 'idem_keep' }),
+    });
+    assert.equal(checkout.status, 201);
+    const order = (await checkout.json()).order;
+    const paid = await (await postStripe({
+      id: 'evt_keep_paid',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: order.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_keep',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'keep@example.com',
+          client_reference_id: order.id,
+          metadata: { order_id: order.id, sku: 'launch-kit' },
+        },
+      },
+    })).json();
+    assert.equal(paid.order.status, 'refunded');
+    assert.equal(paid.entitlement, null);
+    assert.equal(srv.app.store.state.pendingReversals['stripe:evt_keep'], undefined);
+    assert.equal(Object.keys(srv.app.store.state.entitlements).length, 0);
+  } finally {
+    await srv.close();
+  }
+});
