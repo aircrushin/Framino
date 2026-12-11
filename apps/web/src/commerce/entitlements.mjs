@@ -217,9 +217,30 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     return { ok: true, duplicate: false, action: 'ignored', order: null, entitlement: null };
   }
 
+  // Record a reversal before the Stripe lookup. A paid webhook can otherwise finish its own
+  // lookup first, grant a license, and let the buyer download it before the reversal is stored.
+  // A failed lookup leaves this record in place and does not mark the webhook processed, so Stripe can retry.
+  const rememberReversal = () => {
+    if (event.action !== 'refunded' && event.action !== 'disputed') return;
+    if (!event.providerPaymentId && !event.providerChargeId) return;
+    store.savePendingReversal({
+      key: `${event.provider}:${event.eventId}`,
+      provider: event.provider,
+      eventId: event.eventId,
+      action: event.action,
+      orderId: event.orderId,
+      providerPaymentId: event.providerPaymentId,
+      providerChargeId: event.providerChargeId,
+      mode: event.mode,
+      recordedAt: new Date().toISOString(),
+    });
+  };
+  rememberReversal();
+
   if (event.action === 'paid' || event.action === 'refunded' || event.action === 'disputed') {
     event = await resolveStripePaymentRefs({ config, event, fetchImpl });
   }
+  rememberReversal();
 
   const order = (event.orderId ? store.getOrder(event.orderId) : null)
     ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null)
@@ -395,6 +416,13 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       entitlement.revokeReason = event.action;
       store.saveEntitlement(entitlement);
     }
+    store.takePendingReversal({
+      provider: event.provider,
+      mode: event.mode,
+      orderId: order.id,
+      providerPaymentId: order.providerPaymentId,
+      providerChargeId: order.providerChargeId,
+    });
     store.saveWebhookEvent({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,

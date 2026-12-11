@@ -816,3 +816,175 @@ test('a charge-only dispute matches the order, and an earlier reversal blocks th
     await srv.close();
   }
 });
+
+test('an in-flight reversal is stored before its Stripe lookup and blocks an overlapping paid grant', async () => {
+  const stripeSecret = randomBytes(24).toString('hex');
+  /** @type {Record<string, () => void>} */
+  const markStarted = {};
+  /** @type {Record<string, Promise<void>>} */
+  const started = {};
+  /** @type {Record<string, () => void>} */
+  const release = {};
+  /** @type {Record<string, Promise<void>>} */
+  const gates = {};
+  for (const name of ['charge', 'intent', 'failed-charge']) {
+    started[name] = new Promise((resolveGate) => {
+      markStarted[name] = resolveGate;
+    });
+    gates[name] = new Promise((resolveGate) => {
+      release[name] = resolveGate;
+    });
+  }
+  let checkoutCount = 0;
+  /** @type {typeof fetch} */
+  const mockFetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/v1/charges/ch_overlap')) {
+      markStarted.charge();
+      await gates.charge;
+      return new Response(JSON.stringify({ id: 'ch_overlap', payment_intent: 'pi_overlap' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/v1/payment_intents/pi_overlap')) {
+      markStarted.intent();
+      await gates.intent;
+      return new Response(JSON.stringify({ id: 'pi_overlap', latest_charge: 'ch_overlap' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/v1/charges/ch_unresolved')) {
+      markStarted['failed-charge']();
+      await gates['failed-charge'];
+      return new Response(JSON.stringify({ error: { message: 'unavailable' } }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/v1/payment_intents/pi_unresolved')) {
+      return new Response(JSON.stringify({ id: 'pi_unresolved', latest_charge: 'ch_unresolved' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    checkoutCount += 1;
+    const id = `cs_overlap_${checkoutCount}`;
+    return new Response(JSON.stringify({ id, url: `https://checkout.stripe.com/c/pay/${id}` }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const srv = await startCommerceServer({
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'stripe',
+    STRIPE_SECRET_KEY: ['sk', 'test', 'fixture', 'overlap'].join('_'),
+    STRIPE_WEBHOOK_SECRET: stripeSecret,
+  }, mockFetch);
+
+  /** @param {Record<string, unknown>} payload */
+  function postStripe(payload) {
+    const raw = JSON.stringify(payload);
+    return fetch(`${srv.baseUrl}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'stripe-signature': signStripeWebhook(raw, stripeSecret),
+      },
+      body: raw,
+    });
+  }
+
+  /** @param {string} email @param {string} idempotencyKey */
+  async function startOrder(email, idempotencyKey) {
+    const res = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email, idempotencyKey }),
+    });
+    assert.equal(res.status, 201);
+    return res.json();
+  }
+
+  try {
+    const first = await startOrder('overlap@example.com', 'idem_overlap');
+    const reversalPromise = postStripe({
+      id: 'evt_overlap_refund',
+      type: 'charge.refunded',
+      livemode: false,
+      data: { object: { id: 'ch_overlap' } },
+    });
+    await started.charge;
+    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1);
+    assert.equal(srv.app.store.getWebhookEvent('stripe', 'evt_overlap_refund'), null);
+
+    const paidPromise = postStripe({
+      id: 'evt_overlap_paid',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: first.order.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_overlap',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'overlap@example.com',
+          client_reference_id: first.order.id,
+          metadata: { order_id: first.order.id, sku: 'launch-kit' },
+        },
+      },
+    });
+    await started.intent;
+    release.intent();
+    const paid = await (await paidPromise).json();
+    assert.equal(paid.order.status, 'refunded');
+    assert.equal(paid.entitlement, null);
+    assert.equal(Object.keys(srv.app.store.state.entitlements).length, 0);
+
+    release.charge();
+    const reversal = await (await reversalPromise).json();
+    assert.equal(reversal.order.status, 'refunded');
+    assert.equal(Object.keys(srv.app.store.state.entitlements).length, 0);
+
+    const second = await startOrder('unresolved@example.com', 'idem_unresolved');
+    const failedPromise = postStripe({
+      id: 'evt_unresolved_refund',
+      type: 'charge.refunded',
+      livemode: false,
+      data: { object: { id: 'ch_unresolved' } },
+    });
+    await started['failed-charge'];
+    assert.ok(srv.app.store.state.pendingReversals['stripe:evt_unresolved_refund']);
+    assert.equal(srv.app.store.getWebhookEvent('stripe', 'evt_unresolved_refund'), null);
+    const paidAfterFailure = await (await postStripe({
+      id: 'evt_unresolved_paid',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: second.order.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_unresolved',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'unresolved@example.com',
+          client_reference_id: second.order.id,
+          metadata: { order_id: second.order.id, sku: 'launch-kit' },
+        },
+      },
+    })).json();
+    assert.equal(paidAfterFailure.order.status, 'refunded');
+    assert.equal(paidAfterFailure.entitlement, null);
+    release['failed-charge']();
+    assert.equal((await failedPromise).status, 502);
+    assert.equal(srv.app.store.getWebhookEvent('stripe', 'evt_unresolved_refund'), null);
+    assert.equal(Object.keys(srv.app.store.state.entitlements).length, 0);
+  } finally {
+    release.charge();
+    release.intent();
+    release['failed-charge']();
+    await srv.close();
+  }
+});
