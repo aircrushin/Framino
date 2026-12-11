@@ -223,7 +223,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   const rememberReversal = () => {
     if (event.action !== 'refunded' && event.action !== 'disputed') return;
     if (!event.providerPaymentId && !event.providerChargeId) return;
-    const saved = store.savePendingReversal({
+    store.savePendingReversal({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -234,13 +234,6 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       mode: event.mode,
       recordedAt: new Date().toISOString(),
     });
-    if (!saved) {
-      throw new PaymentError(
-        'Too many unapplied payment reversals are waiting. Retry this webhook shortly.',
-        503,
-        'reversal_backlog',
-      );
-    }
   };
   rememberReversal();
 
@@ -256,7 +249,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   if (!order) {
     if ((event.action === 'refunded' || event.action === 'disputed') && (event.providerPaymentId || event.providerChargeId)) {
       const now = new Date().toISOString();
-      const saved = store.savePendingReversal({
+      store.savePendingReversal({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,
         eventId: event.eventId,
@@ -267,13 +260,6 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
         mode: event.mode,
         recordedAt: now,
       });
-      if (!saved) {
-        throw new PaymentError(
-          'Too many unapplied payment reversals are waiting. Retry this webhook shortly.',
-          503,
-          'reversal_backlog',
-        );
-      }
       store.saveWebhookEvent({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,

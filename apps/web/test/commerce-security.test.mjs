@@ -989,18 +989,22 @@ test('an in-flight reversal is stored before its Stripe lookup and blocks an ove
   }
 });
 
-test('a full reversal backlog keeps every unapplied reversal and refuses a new one', async () => {
+test('a full reversal backlog still stores the next reversal and blocks its paid webhook', async () => {
   const stripeSecret = randomBytes(24).toString('hex');
+  let checkoutCount = 0;
   /** @type {typeof fetch} */
   const mockFetch = async (input) => {
     const url = String(input);
-    if (url.includes('/v1/payment_intents/pi_keep')) {
-      return new Response(JSON.stringify({ id: 'pi_keep', latest_charge: 'ch_keep' }), {
-        status: 200,
+    if (url.includes('/v1/payment_intents/')) {
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      const charge = id === 'pi_keep' ? 'ch_keep' : id === 'pi_overflow' ? 'ch_overflow' : '';
+      return new Response(JSON.stringify({ id, latest_charge: charge }), {
+        status: charge ? 200 : 404,
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    const id = 'cs_keep';
+    checkoutCount += 1;
+    const id = `cs_backlog_${checkoutCount}`;
     return new Response(JSON.stringify({ id, url: `https://checkout.stripe.com/c/pay/${id}` }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -1049,7 +1053,6 @@ test('a full reversal backlog keeps every unapplied reversal and refuses a new o
     }
     assert.equal(srv.app.store.savePendingReversal(reversal('evt_keep', 'pi_keep', 'ch_keep')), true);
     assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1000);
-    assert.equal(srv.app.store.savePendingReversal(reversal('evt_direct_overflow', 'pi_direct', 'ch_direct')), false);
     assert.ok(srv.app.store.state.pendingReversals['stripe:evt_keep']);
 
     const overflow = await postStripe({
@@ -1058,11 +1061,40 @@ test('a full reversal backlog keeps every unapplied reversal and refuses a new o
       livemode: false,
       data: { object: { id: 'ch_overflow', payment_intent: 'pi_overflow' } },
     });
-    assert.equal(overflow.status, 503);
-    assert.equal((await overflow.json()).code, 'reversal_backlog');
-    assert.equal(srv.app.store.getWebhookEvent('stripe', 'evt_overflow'), null);
-    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1000);
+    assert.equal(overflow.status, 200);
+    const overflowBody = await overflow.json();
+    assert.equal(overflowBody.deferred, true);
+    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 1001);
+    assert.ok(srv.app.store.state.pendingReversals['stripe:evt_overflow']);
+    assert.ok(srv.app.store.getWebhookEvent('stripe', 'evt_overflow'));
     assert.ok(srv.app.store.state.pendingReversals['stripe:evt_keep']);
+
+    const overflowCheckout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email: 'overflow@example.com', idempotencyKey: 'idem_overflow' }),
+    });
+    assert.equal(overflowCheckout.status, 201);
+    const overflowOrder = (await overflowCheckout.json()).order;
+    const overflowPaid = await (await postStripe({
+      id: 'evt_overflow_paid',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: overflowOrder.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_overflow',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'overflow@example.com',
+          client_reference_id: overflowOrder.id,
+          metadata: { order_id: overflowOrder.id, sku: 'launch-kit' },
+        },
+      },
+    })).json();
+    assert.equal(overflowPaid.order.status, 'refunded');
+    assert.equal(overflowPaid.entitlement, null);
 
     const checkout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
       method: 'POST',

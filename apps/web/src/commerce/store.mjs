@@ -223,16 +223,12 @@ export class CommerceStore {
 
   /**
    * Remember a refund or dispute that has not been applied to an order yet.
-   * A stored reversal is never dropped to make room: its webhook may already be marked processed,
-   * and deleting it would let a later payment grant a license. At capacity, a new reversal is refused.
+   * Every one is kept. Refusing or deleting one lets its later paid webhook grant a license.
    * @param {PendingReversal} record
-   * @returns {boolean} false when a new reversal was refused because 1000 are already waiting
+   * @returns {boolean}
    */
   savePendingReversal(record) {
     const existing = this.state.pendingReversals[record.key];
-    if (!existing && Object.keys(this.state.pendingReversals).length >= 1000) {
-      return false;
-    }
     this.state.pendingReversals[record.key] = {
       ...record,
       recordedAt: existing?.recordedAt ?? record.recordedAt,
