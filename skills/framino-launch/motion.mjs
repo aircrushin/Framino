@@ -1,6 +1,15 @@
 // Framino Launch Kit v0.1: native OpenFilm motion pages; no network or paid models.
+import {
+  ASPECT_RATIOS,
+  COMPONENT_PROTOCOL_VERSION,
+  MOTION_ENGINE,
+  validateComponentDefinition,
+  validateComponentInstance,
+  validateComponentProps,
+} from './protocol.mjs';
+
 export const VERSION = '0.1.0';
-const ratios = Object.freeze(['16:9', '9:16']);
+const ratios = ASPECT_RATIOS;
 const base = { title: 'Introducing Framino', subtitle: 'From idea to film.', background: '#F5F7F1', accentColor: '#64836D' };
 const definitions = [
   ['title-reveal', 'typography', 5, {}, 'A restrained editorial title with a moving rule.'],
@@ -9,14 +18,15 @@ const definitions = [
   ['brand-reveal', 'branding', 5, { initials: 'F' }, 'A brand monogram with a geometric reveal.'],
   ['cta-card', 'cta', 5, { action: 'Get started' }, 'A closing headline with a call to action.'],
 ];
-export const registry = Object.freeze(definitions.map(([id, category, duration, extra, description]) => Object.freeze({
-  id, category, duration, description, version: VERSION, engine: 'motion', editable: true,
-  aspectRatios: ratios, access: 'free', props: Object.freeze({ ...base, ...extra }),
-})));
+export const registry = Object.freeze(definitions.map(([id, category, duration, extra, description]) => {
+  const definition = Object.freeze({
+    id, category, duration, description, version: VERSION, engine: MOTION_ENGINE, editable: true,
+    aspectRatios: ratios, access: 'free', props: Object.freeze({ ...base, ...extra }),
+  });
+  return validateComponentDefinition(definition);
+}));
 
 const isRecord = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const color = x => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x);
-const safeAsset = x => typeof x === 'string' && /^assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:png|jpe?g|webp)$/i.test(x);
 const validDuration = x => Number.isFinite(x) && x >= 0.5 && x <= 120 && Math.round(x * 1000) / 1000 === x;
 export function component(id) {
   const found = registry.find(item => item.id === id);
@@ -30,24 +40,16 @@ export function normalizeScene(input) {
   const aspectRatio = input.aspectRatio ?? '16:9';
   if (!validDuration(duration)) throw new RangeError('Duration must be 0.5–120 seconds, to the millisecond');
   if (!ratios.includes(aspectRatio)) throw new RangeError('Unsupported aspect ratio');
+  if (input.version !== undefined && input.version !== def.version) {
+    throw new Error(`Component ${def.id} requires version ${def.version}`);
+  }
   const overrides = input.props ?? {};
   if (!isRecord(overrides)) throw new TypeError('Expected props object');
-  for (const key of Object.keys(overrides)) {
-    if (!Object.hasOwn(def.props, key)) throw new Error('Unknown prop: ' + key);
-  }
   const props = { ...def.props, ...overrides };
-  for (const [key, value] of Object.entries(props)) {
-    if (key === 'background' || key === 'accentColor') {
-      if (!color(value)) throw new TypeError('Expected six-digit hex color: ' + key);
-    } else if (key === 'value') {
-      if (!Number.isFinite(value) || Math.abs(value) > 1e9) throw new TypeError('Invalid metric');
-    } else if (key === 'screenshot') {
-      if (value !== '' && !safeAsset(value)) throw new TypeError('Expected a project-relative raster asset');
-    } else if (typeof value !== 'string' || value.length > (key === 'initials' ? 4 : 160)) {
-      throw new TypeError('Invalid text prop: ' + key);
-    }
-  }
-  return { id: def.id, version: def.version, duration, aspectRatio, props };
+  validateComponentProps(props, def);
+  const instance = { id: def.id, version: def.version, duration, aspectRatio, props };
+  validateComponentInstance(instance, def);
+  return instance;
 }
 
 const escapeJSON = value => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
@@ -150,6 +152,16 @@ export function renderPage(input) {
     '<style>' + styles + '</style><body><main id="stage"><div id="marker"></div><h1 id="headline"></h1><p id="subtitle"></p><div id="visual"></div><div id="progress"></div></main>' +
     '<script id="scene-data" type="application/json">' + escapeJSON(scene) + '</script><script>(' + pageRuntime.toString() + ')();</script></body></html>\n';
 }
+
+/** The stable adapter consumed by component browsers, Studio integrations and agent tooling. */
+export const motionAdapter = Object.freeze({
+  protocolVersion: COMPONENT_PROTOCOL_VERSION,
+  engine: MOTION_ENGINE,
+  registry,
+  resolve: component,
+  normalize: normalizeScene,
+  render: renderPage,
+});
 
 export function launchTemplate({ aspectRatio = '16:9', product = 'Framino', screenshot = '', accentColor = '#64836D' } = {}) {
   const scenes = [
