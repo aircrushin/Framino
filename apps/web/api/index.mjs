@@ -10,9 +10,10 @@ let cachedApp = null;
 function getApp() {
   if (cachedApp) return cachedApp;
   const env = { ...process.env };
-  // On Vercel serverless runtimes, project disk is read-only; default FRAMINO_DATA_DIR to tmpdir.
+  // Vercel instances do not share writable disk. Commerce stays disabled there until shared storage is configured.
   if (env.VERCEL && !env.FRAMINO_DATA_DIR) {
     env.FRAMINO_DATA_DIR = join(tmpdir(), 'framino-web-data');
+    env.FRAMINO_PAYMENT_MODE = 'disabled';
   }
   if (env.VERCEL_URL && !env.FRAMINO_PUBLIC_URL) {
     env.FRAMINO_PUBLIC_URL = `https://${env.VERCEL_URL}`;

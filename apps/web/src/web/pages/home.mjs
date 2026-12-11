@@ -95,25 +95,27 @@ export function renderHomePage({ config, signedInEmail = null }) {
             <button type="button" class="ratio-btn" aria-pressed="true"
               data-ratio-option="16:9"
               data-video-id="framino-launch-16x9"
-              data-src="${esc(wideFilm?.videoPath ?? '/media/framino-launch-16x9.mp4')}"
-              data-poster="${esc(wideFilm?.posterPath ?? '/media/framino-launch-16x9-poster.jpg')}"
+              data-src="${esc(wideFilm?.videoPath ?? '')}"
+              data-poster="${esc(wideFilm?.posterPath ?? '')}"
               data-meta="${esc(wideMeta)}"
               data-cmd="${esc(wideFilm?.reproducibleCommand ?? quickStartCmd)}">16:9 Widescreen</button>
             <button type="button" class="ratio-btn" aria-pressed="false"
               data-ratio-option="9:16"
               data-video-id="framino-vertical-9x16"
-              data-src="${esc(tallFilm?.videoPath ?? '/media/framino-vertical-9x16.mp4')}"
-              data-poster="${esc(tallFilm?.posterPath ?? '/media/framino-vertical-9x16-poster.jpg')}"
+              data-src="${esc(tallFilm?.videoPath ?? '')}"
+              data-poster="${esc(tallFilm?.posterPath ?? '')}"
               data-meta="${esc(tallMeta)}"
               data-cmd="${esc(tallFilm?.reproducibleCommand ?? quickStartCmd)}">9:16 Vertical</button>
           </div>
         </div>
         <div class="screening-viewport">
           <div class="screening-video-frame" data-video-frame>
-            <video controls playsinline preload="metadata"
+            ${wideFilm?.status === 'published' && wideFilm.videoPath ? `<video controls playsinline preload="metadata"
               data-video-id="framino-launch-16x9"
-              src="${esc(wideFilm?.videoPath ?? '/media/framino-launch-16x9.mp4')}"
-              poster="${esc(wideFilm?.posterPath ?? '/media/framino-launch-16x9-poster.jpg')}">
+              src="${esc(wideFilm.videoPath)}"
+              poster="${esc(wideFilm.posterPath ?? '')}">
+              Your browser does not support HTML5 video playback.
+            </video>` : '<p>The verified widescreen render is pending checksum verification.</p>'}
               Your browser does not support HTML5 video playback.
             </video>
           </div>

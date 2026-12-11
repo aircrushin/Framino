@@ -31,6 +31,7 @@ async function startCommerceServer(envOverrides = {}, fetchImpl) {
     FRAMINO_SESSION_SECRET: randomBytes(24).toString('hex'),
     FRAMINO_DATA_DIR: dataDir,
     FRAMINO_PRIVATE_ARTIFACTS_DIR: artifactsDir,
+    FRAMINO_EXPOSE_DEV_AUTH_CODE: 'true',
     ...envOverrides,
   });
 
@@ -182,6 +183,10 @@ test('idempotent checkout, signed Stripe webhook verification, replay protection
 
     // 2. Visiting /account?checkout=success BEFORE webhook MUST NOT grant entitlement
     const buyerAuth = await signInAs(srv.baseUrl, 'founder@example.com');
+    const returnPage = await fetch(`${srv.baseUrl}/account?checkout=success&order=${encodeURIComponent(firstBody.order.id)}`, {
+      headers: { Cookie: buyerAuth.cookie },
+    });
+    assert.equal(returnPage.status, 200);
     const preWebhookMe = await fetch(`${srv.baseUrl}/api/account/me`, { headers: { Cookie: buyerAuth.cookie } });
     const preWebhookData = await preWebhookMe.json();
     assert.equal(preWebhookData.entitlements.length, 0);
@@ -277,9 +282,8 @@ test('idempotent checkout, signed Stripe webhook verification, replay protection
       livemode: false,
       data: {
         object: {
-          id: firstBody.order.providerSessionId,
+          id: 'ch_test_001',
           payment_intent: 'pi_test_001',
-          metadata: { order_id: firstBody.order.id, sku: 'launch-kit' },
         },
       },
     });
@@ -296,6 +300,12 @@ test('idempotent checkout, signed Stripe webhook verification, replay protection
     // Previously signed download URL must now fail with 403 because entitlement is revoked
     const revokedDownload = await fetch(`${srv.baseUrl}${new URL(grant.downloadUrl).pathname}${new URL(grant.downloadUrl).search}`);
     assert.equal(revokedDownload.status, 403);
+    const revokedGrant = await fetch(`${srv.baseUrl}/api/distribution/grants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: buyerAuth.cookie },
+      body: JSON.stringify({ sku: 'launch-kit', version: '1.0.0' }),
+    });
+    assert.equal(revokedGrant.status, 403);
 
     // Delayed paid webhook with a new event ID must NOT reactivate a refunded order
     const delayedPaidPayload = JSON.stringify({ ...JSON.parse(paidPayload), id: 'evt_stripe_paid_delayed_002' });
@@ -352,7 +362,9 @@ test('Lemon Squeezy signed webhook adapter works and rejects tampered signatures
         attributes: {
           test_mode: true,
           status: 'paid',
-          total: 2900,
+          total: 3480,
+          subtotal: 2900,
+          first_order_item: { variant_id: 67890 },
           currency: 'USD',
           user_email: 'creator@example.com',
         },

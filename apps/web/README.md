@@ -25,7 +25,7 @@ This application lives strictly inside `apps/web/` and consumes `skills/framino-
 | `/robots.txt`, `/sitemap.xml`, `/og/*.svg` | Search crawl rules, dynamic sitemap (excluding `/account` and `/checkout`), and branded SVG Open Graph cards |
 
 ### API Endpoints
-- **Catalog & Preview**: `GET /api/health`, `GET /api/catalog`, `GET /api/skills/:slug/preview` (free components only; paid components return `403 paid_component_private`), `GET /api/showcase`
+- **Catalog & Preview**: `GET /api/health`, `GET /api/skills`, `GET /api/skills/:slug/preview` (free components only; paid components return `403 paid_component_private`), `GET /api/showcase`
 - **Checkout & Webhooks**: `POST /api/checkout/sessions` (idempotent; rejects deferred SKUs and disabled mode), `POST /api/webhooks/stripe`, `POST /api/webhooks/lemonsqueezy`, `POST /api/webhooks/sandbox`, `POST /api/checkout/test/simulate` (sandbox test mode only)
 - **Auth & Account**: `POST /api/auth/request-code`, `POST /api/auth/verify-code`, `POST /api/auth/logout`, `GET /api/account/me`, `GET /api/account/licenses/:licenseId`, `GET /api/license/public-key`
 - **Private Distribution**: `GET /api/distribution/releases`, `POST /api/distribution/grants`, `GET /api/distribution/download?token=...`
@@ -37,7 +37,7 @@ This application lives strictly inside `apps/web/` and consumes `skills/framino-
 - **Visual Discipline**: Video-first layout with zero decorative AI gradients, zero glow effects, and zero glassmorphism.
 
 ## Local Development
-Run from `apps/web` (Node 22.18+ recommended; verified on Node 22.16.0 with zero external runtime dependencies):
+Run from `apps/web` after installing the workspace development tools (`typescript` and `@types/node`) from the repository root. The web runtime has no external dependencies:
 
 ```bash
 cd apps/web
@@ -85,7 +85,7 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 ## Security & Licensing Guarantees
 1. **No fake payment success**: checkout return URLs (`/account?checkout=success`) never mint entitlements; only verified signed webhooks matching provider, mode, order ID, currency, and exact integer cent amount (`2900`) grant access.
 2. **Idempotency & revocation safety**: duplicate checkout requests reuse the original order; duplicate webhook event IDs are idempotent; refunds/disputes revoke active entitlements and immediately invalidate previously issued download URLs; delayed `paid` events cannot reactivate a refunded or disputed order (`409 order_already_reversed`).
-3. **Private source isolation**: paid Launch Kit source never enters git, `apps/web/public/`, or `apps/web/dist/`. Both `scripts/build.mjs` and `loadConfig()` fail closed on violations.
+3. **Private source isolation**: paid releases belong outside git, `apps/web/public/`, and `apps/web/dist/`. `loadConfig()` rejects a private-artifact directory placed inside those directories. `scripts/build.mjs` checks selected public filenames and extensions, not arbitrary file contents, so source review remains a separate release check.
 4. **Perpetual offline rights**: every downloaded `.tar.gz` bundles `CHECKSUMS.sha256`, `OFFLINE_RIGHTS.txt`, and an Ed25519-signed `framino-license.json` verifiable completely offline via `/api/license/public-key`.
 
 ## Related Docs

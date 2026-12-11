@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
  * @property {string} provider
  * @property {string} providerSessionId
  * @property {string | null} providerPaymentId
+ * @property {string | null} checkoutUrl
  * @property {string} sku
  * @property {string} productVersion
  * @property {number} amountCents
@@ -73,6 +74,7 @@ import { randomBytes } from 'node:crypto';
  * @property {string} createdAt
  * @property {string} expiresAt
  * @property {boolean} used
+ * @property {number} attempts
  *
  * @typedef {object} AuditEvent
  * @property {string} at
@@ -160,6 +162,11 @@ export class CommerceStore {
   /** @param {string} providerSessionId */
   findOrderByProviderSession(providerSessionId) {
     return Object.values(this.state.orders).find((o) => o.providerSessionId === providerSessionId) ?? null;
+  }
+
+  /** @param {string} providerPaymentId */
+  findOrderByProviderPayment(providerPaymentId) {
+    return Object.values(this.state.orders).find((o) => o.providerPaymentId === providerPaymentId) ?? null;
   }
 
   /** @param {string} id */
@@ -253,7 +260,17 @@ export class CommerceStore {
 
   /** @param {AuthChallengeRecord} challenge */
   saveAuthChallenge(challenge) {
-    this.state.authChallenges[challenge.id] = { ...challenge };
+    const now = Date.now();
+    for (const [id, existing] of Object.entries(this.state.authChallenges)) {
+      if (existing.used || Date.parse(existing.expiresAt) <= now) delete this.state.authChallenges[id];
+    }
+    const outstanding = Object.values(this.state.authChallenges)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    while (outstanding.length >= 500) {
+      const oldest = outstanding.shift();
+      if (oldest) delete this.state.authChallenges[oldest.id];
+    }
+    this.state.authChallenges[challenge.id] = { ...challenge, attempts: challenge.attempts ?? 0 };
     this.#persist();
   }
 
@@ -269,5 +286,27 @@ export class CommerceStore {
       c.used = true;
       this.#persist();
     }
+  }
+
+  /**
+   * Count one failed guess. Returns false and burns the challenge at the limit.
+   * @param {string} id
+   * @param {number} [limit]
+   */
+  recordAuthChallengeFailure(id, limit = 5) {
+    const c = this.state.authChallenges[id];
+    if (!c || c.used) return false;
+    c.attempts = (c.attempts ?? 0) + 1;
+    if (c.attempts >= limit) c.used = true;
+    this.#persist();
+    return c.attempts < limit;
+  }
+
+  /** @param {string} email @param {number} [windowMs] */
+  countRecentAuthChallenges(email, windowMs = 10 * 60 * 1000) {
+    const cutoff = Date.now() - windowMs;
+    return Object.values(this.state.authChallenges).filter(
+      (c) => c.email === email && Date.parse(c.createdAt) >= cutoff && !c.used,
+    ).length;
   }
 }

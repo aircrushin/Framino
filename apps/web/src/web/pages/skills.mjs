@@ -114,7 +114,7 @@ export function renderSkillsPage({ config, searchParams, signedInEmail = null })
       </div>
 
       <div class="notice-box" style="margin: 18px 0;">
-        <strong>Public repository boundary:</strong> the ${stats.liveFreeCount} open-source components run live in your browser right now. The ${stats.paidCatalogCount} Launch Kit components list verified schemas and specifications here; their source code is never exposed in public static assets and is distributed exclusively via signed offline release archives to entitled buyers.
+        <strong>Public repository boundary:</strong> the ${stats.liveFreeCount} open-source components run live in your browser right now. The ${stats.paidCatalogCount} Launch Kit components list verified schemas and specifications here; their source is distributed to entitled buyers in a checksum-verified archive containing a signed license certificate.
       </div>
 
       <div class="catalog-list">

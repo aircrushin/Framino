@@ -94,22 +94,27 @@
     const text = btn.getAttribute('data-copy-text') || '';
     const trackName = btn.getAttribute('data-track') || '';
     const trackLabel = btn.getAttribute('data-track-label') || '';
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } finally {
+        ta.remove();
+      }
     }
     const original = btn.getAttribute('data-copy-label') || btn.textContent || 'Copy';
     btn.setAttribute('data-copy-label', original);
-    btn.textContent = 'Copied';
-    if (trackName) trackEvent(trackName, trackLabel);
+    btn.textContent = copied ? 'Copied' : 'Copy failed';
+    if (copied && trackName) trackEvent(trackName, trackLabel);
     window.setTimeout(() => {
       btn.textContent = original;
     }, 1800);
@@ -232,8 +237,13 @@
       for (const input of propInputs) {
         const name = input.getAttribute('data-prop-input');
         if (!name) continue;
+        const type = input.getAttribute('type') || 'text';
         const val = input.value;
-        if (val !== '') url.searchParams.set(`prop_${name}`, val);
+        if (type === 'number' || type === 'color') {
+          if (val !== '') url.searchParams.set(`prop_${name}`, val);
+        } else {
+          url.searchParams.set(`prop_${name}`, val);
+        }
       }
       return url.toString();
     }
@@ -246,6 +256,7 @@
     iframe.addEventListener('load', () => {
       applyFrame(currentTime);
     });
+    applyFrame(currentTime);
 
     function tick(ts) {
       if (!playing) return;
@@ -451,7 +462,6 @@
             return;
           }
           if (action === 'paid') {
-            trackEvent('checkout_complete', 'launch-kit');
             if (outBox) {
               outBox.className = 'notice-box is-mint';
               outBox.textContent = `Signed webhook verified (order ${data.order?.id}, license ${data.entitlement?.licenseId}). Redirecting to /account...`;
@@ -551,8 +561,18 @@
 
     if (logoutBtn) {
       logoutBtn.addEventListener('click', async () => {
-        await fetch('/api/auth/logout', { method: 'POST' });
-        window.location.reload();
+        const status = accountRoot.querySelector('[data-auth-status]') || accountRoot.querySelector('[data-download-status]');
+        try {
+          const res = await fetch('/api/auth/logout', { method: 'POST' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          window.location.reload();
+        } catch {
+          if (status) {
+            status.hidden = false;
+            status.className = 'notice-box is-danger';
+            status.textContent = 'Sign-out did not reach the server. Retry to end this session.';
+          }
+        }
       });
     }
 

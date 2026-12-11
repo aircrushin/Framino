@@ -18,6 +18,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
  * @property {string | null} currency
  * @property {string | null} buyerEmail
  * @property {string | null} sku
+ * @property {string | null} variantId
+ * @property {number | null} subtotalCents
  * @property {'test' | 'live'} mode
  */
 
@@ -189,6 +191,7 @@ export async function createProviderCheckoutSession(params) {
       form.set('line_items[0][price_data][product_data][name]', `${sku.name} (v${sku.currentVersion})`);
       form.set('line_items[0][price_data][product_data][description]', sku.rightsSummary);
     }
+    form.set('payment_method_types[0]', 'card');
     const response = await fetchImpl('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
       headers: {
@@ -198,7 +201,7 @@ export async function createProviderCheckoutSession(params) {
       },
       body: form.toString(),
     });
-    const json = /** @type {any} */ (await response.json());
+    const json = /** @type {any} */ (await response.json().catch(() => null));
     if (!response.ok || !json?.id || !json?.url) {
       throw new PaymentError(
         `Stripe checkout creation failed: ${json?.error?.message ?? response.statusText}`,
@@ -232,6 +235,7 @@ export async function createProviderCheckoutSession(params) {
           },
           product_options: {
             redirect_url: successUrl,
+            enabled_variants: [config.lemonSqueezyVariantId],
           },
           test_mode: mode === 'test',
         },
@@ -250,7 +254,7 @@ export async function createProviderCheckoutSession(params) {
       },
       body: JSON.stringify(payload),
     });
-    const json = /** @type {any} */ (await response.json());
+    const json = /** @type {any} */ (await response.json().catch(() => null));
     const checkoutUrl = json?.data?.attributes?.url;
     const providerSessionId = json?.data?.id;
     if (!response.ok || !checkoutUrl || !providerSessionId) {
@@ -300,12 +304,14 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
       eventType: type,
       action,
       orderId: String(obj.metadata?.order_id ?? obj.client_reference_id ?? ''),
-      providerSessionId: String(obj.id ?? obj.checkout_session_id ?? ''),
-      providerPaymentId: obj.payment_intent ? String(obj.payment_intent) : null,
+      providerSessionId: String((typeof obj.id === 'string' && obj.id.startsWith('cs_') ? obj.id : '') || obj.checkout_session_id || ''),
+      providerPaymentId: (typeof obj.payment_intent === 'string' ? obj.payment_intent : typeof obj.payment_intent === 'object' && obj.payment_intent?.id ? String(obj.payment_intent.id) : '') || (typeof obj.id === 'string' && obj.id.startsWith('ch_') ? obj.id : '') || null,
       amountCents: Number.isInteger(obj.amount_total) ? obj.amount_total : null,
       currency: typeof obj.currency === 'string' ? obj.currency.toLowerCase() : null,
       buyerEmail: typeof obj.customer_email === 'string' ? obj.customer_email.trim().toLowerCase() : null,
       sku: typeof obj.metadata?.sku === 'string' ? obj.metadata.sku : null,
+      variantId: null,
+      subtotalCents: null,
       mode: 'test',
     };
   }
@@ -323,21 +329,31 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
     if (config.paymentMode === 'test' && eventMode === 'live') {
       throw new PaymentError('Rejected live-mode Stripe webhook while server is in test mode.', 400, 'mode_mismatch');
     }
-    const action = type === 'checkout.session.completed' && obj.payment_status === 'paid'
+    const action = ((type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded') && obj.payment_status === 'paid')
       ? 'paid'
       : type === 'charge.refunded'
         ? 'refunded'
         : type === 'charge.dispute.created'
           ? 'disputed'
           : 'ignored';
+    const paymentIntent = typeof obj.payment_intent === 'string'
+      ? obj.payment_intent
+      : typeof obj.payment_intent === 'object' && obj.payment_intent?.id
+        ? String(obj.payment_intent.id)
+        : '';
+    const chargeId = typeof obj.charge === 'string'
+      ? obj.charge
+      : typeof obj.id === 'string' && obj.id.startsWith('ch_')
+        ? obj.id
+        : '';
     return {
       provider: 'stripe',
       eventId: String(parsed?.id ?? ''),
       eventType: type,
       action,
       orderId: String(obj.metadata?.order_id ?? obj.client_reference_id ?? ''),
-      providerSessionId: String(obj.id ?? obj.checkout_session_id ?? ''),
-      providerPaymentId: obj.payment_intent ? String(obj.payment_intent) : null,
+      providerSessionId: String((typeof obj.id === 'string' && obj.id.startsWith('cs_') ? obj.id : '') || obj.checkout_session_id || ''),
+      providerPaymentId: (typeof obj.payment_intent === 'string' ? obj.payment_intent : typeof obj.payment_intent === 'object' && obj.payment_intent?.id ? String(obj.payment_intent.id) : '') || (typeof obj.id === 'string' && obj.id.startsWith('ch_') ? obj.id : '') || null,
       amountCents: Number.isInteger(obj.amount_total) ? obj.amount_total : null,
       currency: typeof obj.currency === 'string' ? obj.currency.toLowerCase() : null,
       buyerEmail: typeof obj.customer_details?.email === 'string'
@@ -346,6 +362,8 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
           ? obj.customer_email.trim().toLowerCase()
           : null,
       sku: typeof obj.metadata?.sku === 'string' ? obj.metadata.sku : null,
+      variantId: null,
+      subtotalCents: null,
       mode: eventMode,
     };
   }
@@ -380,6 +398,8 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
       currency: typeof attrs.currency === 'string' ? attrs.currency.toLowerCase() : null,
       buyerEmail: typeof attrs.user_email === 'string' ? attrs.user_email.trim().toLowerCase() : null,
       sku: typeof custom.sku === 'string' ? custom.sku : null,
+      variantId: attrs.first_order_item?.variant_id != null ? String(attrs.first_order_item.variant_id) : null,
+      subtotalCents: Number.isInteger(attrs.subtotal) ? attrs.subtotal : null,
       mode: eventMode,
     };
   }

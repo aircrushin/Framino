@@ -42,11 +42,11 @@ export function renderDocsPage({ config, signedInEmail = null }) {
 
   const studioCmd = [
     'openfilm open ./my-launch',
-    'openfilm look ./my-launch --at 0,4,8,15,25',
+    'openfilm look ./my-launch 0',
     'openfilm render ./my-launch --fps 24',
     'ffprobe -v error -select_streams v:0 \\',
     '  -show_entries stream=width,height,codec_name,r_frame_rate \\',
-    '  -show_entries format=duration ./my-launch/output.mp4',
+    '  -show_entries format=duration ./my-launch/my-launch.mp4',
   ].join('\n');
 
   const offlineInstallCmd = [
@@ -55,7 +55,7 @@ export function renderDocsPage({ config, signedInEmail = null }) {
     'cd .. && openfilm skill add ./framino-launch-kit-1.0.0',
   ].join('\n');
 
-  const routerCmd = 'node skills/framino-launch/launch.mjs route --budget 0 --shot motion:title-reveal';
+  const routerCmd = 'node skills/framino-launch/launch.mjs plan ./shots.json --budget-cents 0';
 
   const bodyHtml = `
   <section class="page-header">

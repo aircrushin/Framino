@@ -80,6 +80,9 @@ export function parseCookies(header) {
  */
 export function createEmailChallenge(store, rawEmail, config) {
   const email = normalizeEmail(rawEmail);
+  if (store.countRecentAuthChallenges(email) >= 5) {
+    throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+  }
   const id = `chl_${randomBytes(12).toString('hex')}`;
   const code = String(randomInt(100000, 1000000));
   const now = Date.now();
@@ -90,13 +93,14 @@ export function createEmailChallenge(store, rawEmail, config) {
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + CHALLENGE_TTL_MS).toISOString(),
     used: false,
+    attempts: 0,
   });
   store.recordAudit('auth.challenge_created', { email, challengeId: id });
   return {
     challengeId: id,
     email,
     expiresInSeconds: Math.floor(CHALLENGE_TTL_MS / 1000),
-    ...(config.paymentMode !== 'live' ? { devPreviewCode: code } : {}),
+    ...(config.exposeDevAuthCode ? { devPreviewCode: code } : {}),
   };
 }
 
@@ -142,9 +146,21 @@ export function verifyEmailChallenge(store, challengeId, code, config) {
   const expectedHash = sha256Hex(`${challenge.id}:${String(code ?? '').trim()}:${config.sessionSecret}`);
   if (expectedHash.length !== challenge.codeHash.length) return null;
   const valid = timingSafeEqual(Buffer.from(expectedHash, 'hex'), Buffer.from(challenge.codeHash, 'hex'));
-  if (!valid) return null;
+  if (!valid) {
+    store.recordAuthChallengeFailure(challenge.id);
+    return null;
+  }
   store.markAuthChallengeUsed(challenge.id);
-  return issueSession(store, challenge.email, config);
+  try {
+    return issueSession(store, challenge.email, config);
+  } catch (err) {
+    const current = store.getAuthChallenge(challenge.id);
+    if (current) {
+      current.used = false;
+      store.saveAuthChallenge(current);
+    }
+    throw err;
+  }
 }
 
 /**

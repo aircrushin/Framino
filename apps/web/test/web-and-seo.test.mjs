@@ -21,6 +21,7 @@ async function startTestServer(envOverrides = {}) {
     FRAMINO_PAYMENT_MODE: 'test',
     FRAMINO_PAYMENT_PROVIDER: 'sandbox',
     FRAMINO_DATA_DIR: dataDir,
+    FRAMINO_EXPOSE_DEV_AUTH_CODE: 'true',
     ...envOverrides,
   });
   const app = createWebApp({ config });

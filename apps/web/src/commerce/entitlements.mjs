@@ -114,9 +114,14 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     if (existing.buyerEmail !== email || existing.sku !== sku.id) {
       throw new PaymentError('Idempotency key already used for a different order.', 409, 'idempotency_conflict');
     }
-    const checkoutUrl = existing.provider === 'sandbox'
-      ? `${config.publicUrl}/checkout/test?session_id=${encodeURIComponent(existing.providerSessionId)}`
+    const checkoutUrl = existing.status === 'pending'
+      ? existing.checkoutUrl || (existing.provider === 'sandbox' && existing.providerSessionId
+        ? `${config.publicUrl}/checkout/test?session_id=${encodeURIComponent(existing.providerSessionId)}`
+        : '')
       : `${config.publicUrl}/account?order=${encodeURIComponent(existing.id)}`;
+    if (!checkoutUrl) {
+      throw new PaymentError('Checkout reservation is still being created. Retry shortly.', 409, 'checkout_reservation_pending');
+    }
     return { order: existing, checkoutUrl, reused: true };
   }
 
@@ -129,6 +134,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     provider: config.paymentProvider,
     providerSessionId: '',
     providerPaymentId: null,
+    checkoutUrl: null,
     sku: sku.id,
     productVersion: sku.currentVersion,
     amountCents: sku.priceCents,
@@ -141,6 +147,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     paidAt: null,
   };
 
+  store.saveOrder(draftOrder);
   const successUrl = `${config.publicUrl}/account?checkout=success&order=${encodeURIComponent(orderId)}`;
   const cancelUrl = `${config.publicUrl}/pricing?checkout=cancelled&order=${encodeURIComponent(orderId)}`;
   const session = await createProviderCheckoutSession({
@@ -155,6 +162,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
   draftOrder.providerSessionId = session.providerSessionId;
   draftOrder.provider = session.provider;
   draftOrder.mode = session.mode;
+  draftOrder.checkoutUrl = session.checkoutUrl;
   const saved = store.saveOrder(draftOrder);
   store.recordAudit('order.created', {
     orderId: saved.id,
@@ -209,7 +217,8 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
   }
 
   const order = (event.orderId ? store.getOrder(event.orderId) : null)
-    ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null);
+    ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null)
+    ?? (event.providerPaymentId ? store.findOrderByProviderPayment(event.providerPaymentId) : null);
   if (!order) {
     throw new PaymentError('Webhook references an unknown order.', 404, 'order_not_found');
   }
@@ -226,13 +235,6 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
     if (order.status === 'refunded' || order.status === 'disputed') {
       throw new PaymentError('Cannot mark a refunded or disputed order as paid.', 409, 'order_already_reversed');
     }
-    if (event.amountCents !== order.amountCents) {
-      throw new PaymentError(
-        `Webhook amount (${event.amountCents}) does not match order amount (${order.amountCents}).`,
-        400,
-        'amount_mismatch'
-      );
-    }
     if (event.currency !== order.currency) {
       throw new PaymentError(
         `Webhook currency (${event.currency}) does not match order currency (${order.currency}).`,
@@ -242,6 +244,21 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
     }
     if (event.sku && event.sku !== order.sku) {
       throw new PaymentError('Webhook SKU does not match order SKU.', 400, 'sku_mismatch');
+    }
+    if (event.provider === 'lemonsqueezy') {
+      if (!event.variantId || event.variantId !== config.lemonSqueezyVariantId) {
+        throw new PaymentError('Lemon Squeezy order variant does not match the configured Launch Kit variant.', 400, 'variant_mismatch');
+      }
+      const taxableBase = event.subtotalCents ?? event.amountCents;
+      if (taxableBase !== order.amountCents || (event.amountCents ?? 0) < order.amountCents) {
+        throw new PaymentError('Lemon Squeezy paid amount does not cover the Launch Kit price.', 400, 'amount_mismatch');
+      }
+    } else if (event.amountCents !== order.amountCents) {
+      throw new PaymentError(
+        `Webhook amount (${event.amountCents}) does not match order amount (${order.amountCents}).`,
+        400,
+        'amount_mismatch'
+      );
     }
 
     order.status = 'paid';
@@ -339,8 +356,11 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
  * @param {string} sku
  * @param {string} version
  */
-export function findActiveEntitlement(store, email, sku, version) {
-  return store.listEntitlementsByEmail(email).find(
-    (ent) => ent.status === 'active' && ent.sku === sku && ent.entitledVersions.includes(version)
-  ) ?? null;
+export function findActiveEntitlement(store, email, sku, version, mode = '') {
+  return store.listEntitlementsByEmail(email).find((ent) => {
+    if (ent.status !== 'active' || ent.sku !== sku || !ent.entitledVersions.includes(version)) return false;
+    if (!mode) return true;
+    const order = store.getOrder(ent.orderId);
+    return order?.mode === mode;
+  }) ?? null;
 }

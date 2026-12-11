@@ -65,6 +65,13 @@ export function inspectPrivateArtifact(artifactsRoot, sku, version) {
         walk(full);
       } else if (entry.isFile()) {
         const relPath = relative(releaseReal, full).split(sep).join('/');
+        if (['CHECKSUMS.sha256', 'framino-license.json', 'OFFLINE_RIGHTS.txt'].includes(relPath)) {
+          throw new DistributionError(`Release contains reserved generated filename: ${relPath}`, 400, 'reserved_release_filename');
+        }
+        const archiveName = `framino-${sku}-${version}/${relPath}`;
+        if (Buffer.byteLength(archiveName, 'utf8') > 99) {
+          throw new DistributionError(`Archive path exceeds POSIX ustar limit: ${archiveName}`, 400, 'archive_path_too_long');
+        }
         const content = readFileSync(full);
         const sha256 = createHash('sha256').update(content).digest('hex');
         files.push({ relPath, bytes: content.length, sha256, content });
@@ -127,7 +134,7 @@ export function createSignedDownloadGrant({ store, config, email, sku, version, 
   if (!SAFE_SKU.test(sku) || !SAFE_VERSION.test(version)) {
     throw new DistributionError('Invalid package or version.', 400, 'invalid_release_id');
   }
-  const entitlement = findActiveEntitlement(store, email, sku, version);
+  const entitlement = findActiveEntitlement(store, email, sku, version, config.paymentMode);
   if (!entitlement) {
     throw new DistributionError('No active entitlement found for this version.', 403, 'entitlement_required');
   }
@@ -201,8 +208,15 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
   }
 
   // Re-verify live server-side entitlement so refunded/revoked orders cannot download.
-  const entitlement = findActiveEntitlement(store, payload.email, payload.sku, payload.version);
-  if (!entitlement || entitlement.licenseId !== payload.licenseId) {
+  const entitlement = store.listEntitlementsByEmail(payload.email).find((ent) => ent.licenseId === payload.licenseId) ?? null;
+  const entitlementOrder = entitlement ? store.getOrder(entitlement.orderId) : null;
+  if (
+    !entitlement ||
+    entitlement.status !== 'active' ||
+    entitlement.sku !== payload.sku ||
+    !entitlement.entitledVersions.includes(payload.version) ||
+    entitlementOrder?.mode !== config.paymentMode
+  ) {
     throw new DistributionError('Entitlement is no longer active for this package version.', 403, 'entitlement_revoked');
   }
   const license = store.getLicense(entitlement.licenseId);

@@ -89,7 +89,7 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     contentUrl: `${config.publicUrl}${entry.videoPath}`,
     thumbnailUrl: entry.posterPath ? `${config.publicUrl}${entry.posterPath}` : `${config.publicUrl}/og/showcase.svg`,
     uploadDate: '2026-12-10',
-    duration: 'PT30S',
+    duration: `PT${Math.round(entry.verifiedMedia?.durationSec ?? 30)}S`,
   }));
 
   const bodyHtml = `
@@ -131,7 +131,7 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
         <div>
           <h2>Pending render queue (Slots 03 to 10)</h2>
           <p class="section-sub">
-            LiveDrop, Sera, promptMinder, ATLAST, and four Launch Kit v1.0 demonstration films will promote automatically into the published gallery once real MP4 files are rendered and checksum-verified.
+            LiveDrop, Sera, promptMinder, ATLAST, and four Launch Kit v1.0 demonstration films stay pending until their ledger entry names a rendered MP4 and its verified metadata.
           </p>
         </div>
       </div>

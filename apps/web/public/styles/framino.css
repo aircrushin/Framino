@@ -290,9 +290,6 @@ code, pre, .mono {
   padding: 16px 0 24px;
 }
 
-.mobile-drawer.is-open {
-  display: block;
-}
 
 .mobile-drawer-links {
   display: flex;
@@ -1121,6 +1118,11 @@ code, pre, .mono {
   border-bottom: 1px solid var(--hairline);
 }
 
+.catalog-row[hidden],
+.form-stack[hidden] {
+  display: none;
+}
+
 .catalog-row {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr) auto auto;
@@ -1500,6 +1502,10 @@ code, pre, .mono {
 
   .nav-toggle {
     display: inline-flex;
+  }
+
+  .mobile-drawer.is-open {
+    display: block;
   }
 
   .chapter-rail {

@@ -89,7 +89,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null }) {
             <h2 style="color: var(--cream); font-size: 26px;">${esc(String(entry.defaultProps.title ?? entry.name))}</h2>
             <p style="color: var(--studio-text-2); margin-top: 10px; max-width: 48ch;">${esc(String(entry.defaultProps.subtitle ?? entry.description))}</p>
             <p style="color: var(--studio-text-2); font-size: 13.5px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--studio-border);">
-              Source code for paid Launch Kit components is never exposed in public static assets or GitHub. Entitled buyers receive a checksum-verified offline release archive via /account.
+              Source code for paid Launch Kit components is never exposed in public static assets or GitHub. Entitled buyers receive a checksum-verified archive containing a signed license certificate via /account.
             </p>
           </div>
         </div>
@@ -101,7 +101,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null }) {
           One-time purchase unlocks all 30 motion components, 5 complete launch templates, commercial output rights, and perpetual offline rights for v1.0.0.
         </p>
         <ul class="check-list">
-          <li>Delivered as a signed tar.gz release with CHECKSUMS.sha256</li>
+          <li>Delivered as a checksum-verified tar.gz containing a signed license certificate</li>
           <li>Signed Ed25519 offline license certificate included</li>
           <li>Installs directly into OpenFilm via openfilm skill add</li>
         </ul>

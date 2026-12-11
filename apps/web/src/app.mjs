@@ -1,5 +1,6 @@
 // @ts-check
 import { createReadStream, existsSync, statSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { APP_ROOT, loadConfig } from './config.mjs';
@@ -181,8 +182,19 @@ function tryServeStatic(req, res, pathname) {
       res.end();
       return true;
     }
-    const start = match[1] ? Number(match[1]) : 0;
-    const end = match[2] ? Math.min(Number(match[2]), st.size - 1) : st.size - 1;
+    let start = match[1] ? Number(match[1]) : 0;
+    let end = match[2] ? Math.min(Number(match[2]), st.size - 1) : st.size - 1;
+    if (match[1] === '') {
+      const suffix = Number(match[2]);
+      if (!Number.isInteger(suffix) || suffix <= 0) {
+        res.statusCode = 416;
+        res.setHeader('Content-Range', `bytes */${st.size}`);
+        res.end();
+        return true;
+      }
+      start = Math.max(0, st.size - suffix);
+      end = st.size - 1;
+    }
     if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start >= st.size) {
       res.statusCode = 416;
       res.setHeader('Content-Range', `bytes */${st.size}`);
@@ -197,7 +209,10 @@ function tryServeStatic(req, res, pathname) {
       res.end();
       return true;
     }
-    createReadStream(filePath, { start, end }).pipe(res);
+    pipeline(createReadStream(filePath, { start, end }), res).catch(() => {
+      if (!res.headersSent) res.statusCode = 500;
+      res.destroy();
+    });
     return true;
   }
 
@@ -207,7 +222,10 @@ function tryServeStatic(req, res, pathname) {
     res.end();
     return true;
   }
-  createReadStream(filePath).pipe(res);
+  pipeline(createReadStream(filePath), res).catch(() => {
+    if (!res.headersSent) res.statusCode = 500;
+    res.destroy();
+  });
   return true;
 }
 
@@ -234,6 +252,15 @@ function renderNotFoundPage(config, pathname, signedInEmail) {
     </div>
   </section>`;
   return renderLayout({ config, seo, currentPath: pathname, bodyHtml, signedInEmail });
+}
+
+/** @param {string} value */
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 /** @param {string} slug */
@@ -297,12 +324,12 @@ export function createWebApp(options = {}) {
   async function handler(req, res) {
     const method = (req.method ?? 'GET').toUpperCase();
     const rawUrl = req.url ?? '/';
-    const url = new URL(rawUrl, config.publicUrl);
-    const pathname = url.pathname.length > 1 && url.pathname.endsWith('/')
-      ? url.pathname.slice(0, -1)
-      : url.pathname;
-
     try {
+      const url = new URL(rawUrl, config.publicUrl);
+      const pathname = url.pathname.length > 1 && url.pathname.endsWith('/')
+        ? url.pathname.slice(0, -1)
+        : url.pathname;
+
       // 1. Static files under apps/web/public
       if (tryServeStatic(req, res, pathname)) {
         return;
@@ -318,7 +345,11 @@ export function createWebApp(options = {}) {
         return;
       }
       if (method === 'GET' && pathname.startsWith('/og/') && pathname.endsWith('.svg')) {
-        const slug = decodeURIComponent(pathname.slice('/og/'.length, -'.svg'.length));
+        const slug = safeDecode(pathname.slice('/og/'.length, -'.svg'.length));
+        if (slug == null) {
+          sendJson(res, 400, { error: 'Malformed request path.' });
+          return;
+        }
         const svg = renderOgCardSvg(resolveOgMeta(slug));
         sendRaw(res, 200, 'image/svg+xml; charset=utf-8', svg, 'public, max-age=3600');
         return;
@@ -391,7 +422,11 @@ export function createWebApp(options = {}) {
         if (method === 'GET' && pathname.startsWith('/api/skills/')) {
           const rest = pathname.slice('/api/skills/'.length);
           if (rest.endsWith('/preview')) {
-            const slug = decodeURIComponent(rest.slice(0, -'/preview'.length));
+            const slug = safeDecode(rest.slice(0, -'/preview'.length));
+            if (slug == null) {
+              sendJson(res, 400, { error: 'Malformed request path.' });
+              return;
+            }
             const entry = getCatalogEntry(slug);
             if (!entry) {
               sendJson(res, 404, { error: `Unknown motion component: ${slug}` });
@@ -429,7 +464,11 @@ export function createWebApp(options = {}) {
             return;
           }
 
-          const slug = decodeURIComponent(rest);
+          const slug = safeDecode(rest);
+          if (slug == null) {
+            sendJson(res, 400, { error: 'Malformed request path.' });
+            return;
+          }
           const entry = getCatalogEntry(slug);
           if (!entry) {
             sendJson(res, 404, { error: `Unknown motion component: ${slug}` });
@@ -535,7 +574,11 @@ export function createWebApp(options = {}) {
             sendJson(res, 401, { error: 'Authentication required to download license certificates.' });
             return;
           }
-          const licenseId = decodeURIComponent(pathname.slice('/api/account/licenses/'.length));
+          const licenseId = safeDecode(pathname.slice('/api/account/licenses/'.length));
+          if (!licenseId) {
+            sendJson(res, 400, { error: 'Malformed request path.' });
+            return;
+          }
           const cert = store.getLicense(licenseId);
           if (!cert) {
             sendJson(res, 404, { error: 'License certificate not found.' });
@@ -629,7 +672,11 @@ export function createWebApp(options = {}) {
 
         // Payment webhooks (Stripe, Lemon Squeezy, Sandbox)
         if (method === 'POST' && pathname.startsWith('/api/webhooks/')) {
-          const provider = decodeURIComponent(pathname.slice('/api/webhooks/'.length)).toLowerCase();
+          const provider = safeDecode(pathname.slice('/api/webhooks/'.length))?.toLowerCase() ?? '';
+          if (!provider) {
+            sendJson(res, 400, { error: 'Malformed request path.' });
+            return;
+          }
           const rawBody = await readRawBody(req);
           const processed = handlePaymentWebhook({
             store,
@@ -644,6 +691,7 @@ export function createWebApp(options = {}) {
                 event: 'checkout_complete',
                 path: pathname,
                 label: processed.order?.sku ?? 'launch-kit',
+                trusted: true,
               });
             } catch {
               // Never fail webhook acknowledgement due to analytics.
@@ -660,7 +708,10 @@ export function createWebApp(options = {}) {
             sendJson(res, 401, { error: 'Authentication required.' });
             return;
           }
-          const activeEntitlements = store.listEntitlementsByEmail(auth.email).filter((e) => e.status === 'active');
+          const activeEntitlements = store.listEntitlementsByEmail(auth.email).filter((e) => {
+            if (e.status !== 'active') return false;
+            return store.getOrder(e.orderId)?.mode === config.paymentMode;
+          });
           const releases = activeEntitlements.flatMap((ent) =>
             ent.entitledVersions.map((version) => {
               const inspected = inspectPrivateArtifact(config.privateArtifactsDir, ent.sku, version);
@@ -734,7 +785,11 @@ export function createWebApp(options = {}) {
         return;
       }
       if (pathname.startsWith('/skills/')) {
-        const slug = decodeURIComponent(pathname.slice('/skills/'.length));
+        const slug = safeDecode(pathname.slice('/skills/'.length));
+        if (slug == null) {
+          sendHtml(res, 400, renderNotFoundPage(config, pathname, signedInEmail));
+          return;
+        }
         const html = renderSkillDetailPage({ config, slug, signedInEmail });
         if (!html) {
           sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
@@ -783,8 +838,8 @@ export function createWebApp(options = {}) {
         sendJson(res, 400, { error: 'Malformed JSON payload.' });
         return;
       }
-      if (err instanceof TypeError) {
-        sendJson(res, 400, { error: err.message });
+      if (err instanceof TypeError || err instanceof URIError) {
+        sendJson(res, 400, { error: 'The request could not be processed.' });
         return;
       }
       console.error('[framino/web] unhandled request error:', err);

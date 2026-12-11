@@ -35,7 +35,16 @@ loadDotEnvIfPresent('.env');
 const config = loadConfig(process.env);
 const app = createWebApp({ config });
 const server = createServer((req, res) => {
-  void app.handler(req, res);
+  app.handler(req, res).catch((err) => {
+    console.error('[framino/web] unhandled request error:', err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ error: 'Internal server error.' }));
+      return;
+    }
+    res.destroy();
+  });
 });
 
 server.listen(config.port, config.host, () => {

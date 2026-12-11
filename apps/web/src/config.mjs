@@ -1,5 +1,5 @@
 // @ts-check
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { resolve, sep } from 'node:path';
 
 /**
@@ -29,6 +29,7 @@ import { resolve, sep } from 'node:path';
  * @property {string} privateArtifactsDir
  * @property {number} downloadTtlSeconds
  * @property {boolean} ephemeralSecrets
+ * @property {boolean} exposeDevAuthCode
  */
 
 const APP_ROOT = resolve(import.meta.dirname, '..');
@@ -119,10 +120,10 @@ export function loadConfig(env = process.env) {
     if (!env.FRAMINO_SESSION_SECRET || env.FRAMINO_SESSION_SECRET.trim().length < 32) {
       throw new Error('Live mode requires FRAMINO_SESSION_SECRET (minimum 32 characters).');
     }
-    if (!env.FRAMINO_LICENSE_PRIVATE_KEY_B64 || !env.FRAMINO_LICENSE_PUBLIC_KEY_B64) {
+    if (!env.FRAMINO_LICENSE_PRIVATE_KEY_B64?.trim() || !env.FRAMINO_LICENSE_PUBLIC_KEY_B64?.trim()) {
       throw new Error('Live mode requires persistent Ed25519 license keys.');
     }
-    if (!env.FRAMINO_PRIVATE_ARTIFACTS_DIR) {
+    if (!env.FRAMINO_PRIVATE_ARTIFACTS_DIR?.trim()) {
       throw new Error('Live mode requires FRAMINO_PRIVATE_ARTIFACTS_DIR pointing to private release packages.');
     }
   }
@@ -145,7 +146,13 @@ export function loadConfig(env = process.env) {
 
   let licensePrivateKeyPem = decodePemB64(env.FRAMINO_LICENSE_PRIVATE_KEY_B64);
   let licensePublicKeyPem = decodePemB64(env.FRAMINO_LICENSE_PUBLIC_KEY_B64);
+  if ((licensePrivateKeyPem && !licensePublicKeyPem) || (!licensePrivateKeyPem && licensePublicKeyPem)) {
+    throw new Error('License key configuration must include both the Ed25519 private key and its matching public key.');
+  }
   if (!licensePrivateKeyPem || !licensePublicKeyPem) {
+    if (paymentMode === 'live') {
+      throw new Error('Live mode requires persistent Ed25519 license keys.');
+    }
     ephemeralSecrets = true;
     const pair = generateKeyPairSync('ed25519', {
       publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -153,7 +160,13 @@ export function loadConfig(env = process.env) {
     });
     licensePrivateKeyPem = pair.privateKey;
     licensePublicKeyPem = pair.publicKey;
+  } else {
+    const derived = createPublicKey(createPrivateKey(licensePrivateKeyPem)).export({ type: 'spki', format: 'pem' });
+    if (derived !== licensePublicKeyPem) {
+      throw new Error('FRAMINO_LICENSE_PUBLIC_KEY_B64 does not match FRAMINO_LICENSE_PRIVATE_KEY_B64.');
+    }
   }
+  const exposeDevAuthCode = env.FRAMINO_EXPOSE_DEV_AUTH_CODE === 'true' && paymentMode !== 'live';
 
   const dataDir = resolve(APP_ROOT, (env.FRAMINO_DATA_DIR ?? '.data').trim() || '.data');
   const privateArtifactsDir = (env.FRAMINO_PRIVATE_ARTIFACTS_DIR ?? '').trim()
@@ -200,6 +213,7 @@ export function loadConfig(env = process.env) {
     privateArtifactsDir,
     downloadTtlSeconds,
     ephemeralSecrets,
+    exposeDevAuthCode,
   });
 }
 

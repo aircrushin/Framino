@@ -63,7 +63,7 @@ Verify:
 
 ## 2. Staging / Preview Deployment (Vercel)
 
-`apps/web/vercel.json` and `apps/web/api/index.mjs` configure `@framino/web` for Vercel preview deployments:
+Vercel preview instances do not share writable storage. `api/index.mjs` therefore forces `FRAMINO_PAYMENT_MODE=disabled` when `FRAMINO_DATA_DIR` is unset, so staging serves the public pages without instance-local checkout or sign-in state. Configure shared storage before enabling commerce.
 
 - **Root Directory**: `apps/web`
 - **Framework Preset**: `Other` (`"framework": null` in `vercel.json`)
@@ -108,6 +108,6 @@ The current `@framino/web` implementation ships a zero-dependency atomic JSON `C
 
 ## 4. Emergency Kill-Switch & Rollback
 
-- **Pause new purchases immediately**: set `FRAMINO_PAYMENT_MODE=disabled` (or `FRAMINO_ALLOW_LIVE_PAYMENTS=false`) and redeploy/restart. Checkout endpoints immediately fail closed with `503 payments_disabled`, while public docs, showcase, and existing buyer accounts remain online.
+- **Pause new purchases immediately**: set `FRAMINO_PAYMENT_MODE=disabled` and redeploy/restart. Leaving `FRAMINO_PAYMENT_MODE=live` while setting only `FRAMINO_ALLOW_LIVE_PAYMENTS=false` makes `loadConfig()` refuse startup. Disabled mode rejects checkout with `503 payments_disabled`, while public docs, showcase, and existing buyer accounts remain online.
 - **Revoke a refunded/disputed order**: issue the refund in Stripe or Lemon Squeezy; the signed `charge.refunded` / `order_refunded` webhook marks the entitlement `revoked` and invalidates outstanding download grants.
 - **Perpetual offline continuity**: buyers who already downloaded their purchased version retain full offline usage via `framino-license.json` with zero runtime dependency on the web server.

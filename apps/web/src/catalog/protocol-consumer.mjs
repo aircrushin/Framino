@@ -143,6 +143,7 @@ export function renderComponentPreview(id, options = {}) {
     for (const [k, v] of Object.entries(options.props)) {
       if (!Object.hasOwn(def.props, k)) continue;
       if (typeof def.props[k] === 'number') {
+        if (v === '') continue;
         const num = Number(v);
         if (Number.isFinite(num)) filteredProps[k] = num;
       } else if (typeof v === 'string') {

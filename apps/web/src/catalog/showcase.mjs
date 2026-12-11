@@ -244,18 +244,6 @@ export function getShowcaseEntries() {
           isPublished = true;
           verifiedMedia = { ...slot.expectedMedia };
         }
-      } else {
-        // Dynamically verified local render (e.g., 9:16 cut rendered after initial scaffold)
-        isPublished = true;
-        verifiedMedia = {
-          width: slot.aspectRatio === '9:16' ? 1080 : 1920,
-          height: slot.aspectRatio === '9:16' ? 1920 : 1080,
-          fps: 24,
-          durationSec: 30,
-          codec: 'h264',
-          bytes: probed.bytes,
-          sha256: probed.sha256,
-        };
       }
     }
 

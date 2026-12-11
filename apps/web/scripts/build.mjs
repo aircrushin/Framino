@@ -11,6 +11,7 @@ const PUBLIC_DIR = resolve(APP_ROOT, 'public');
 const DIST_PUBLIC = resolve(APP_ROOT, 'dist', 'public');
 const PUBLIC_URL = (process.env.FRAMINO_PUBLIC_URL ?? 'https://framino.dev').trim().replace(/\/+$/, '');
 
+/** @param {string} relPath */
 function assertExists(relPath) {
   const full = join(PUBLIC_DIR, relPath);
   if (!existsSync(full) || statSync(full).size === 0) {
@@ -19,6 +20,7 @@ function assertExists(relPath) {
 }
 
 /** Walk a directory and collect all relative file paths. */
+/** @param {string} dir @param {string} [prefix] */
 function listFiles(dir, prefix = '') {
   /** @type {string[]} */
   const out = [];

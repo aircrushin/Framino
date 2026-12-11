@@ -46,7 +46,7 @@ export function renderPricingPage({ config, searchParams, signedInEmail = null }
 
   <section class="band" style="padding-top: 36px;">
     <div class="container">
-      ${cancelled ? `<div class="notice-box is-warn" style="margin-bottom: 18px;">Previous checkout was cancelled before payment completed. No order was charged and no entitlement was granted.</div>` : ''}
+      ${cancelled ? `<div class="notice-box is-warn" style="margin-bottom: 18px;">You returned from checkout. This page does not confirm payment or entitlement state. <a href="/account" style="text-decoration: underline;">Check the order in your account</a>.</div>` : ''}
       <div class="notice-box ${modeNoticeClass}" style="margin-bottom: 28px;">
         <strong>Commerce runtime mode (${esc(config.paymentMode)} / ${esc(config.paymentProvider)}):</strong> ${esc(modeNoticeText)}
       </div>

@@ -16,6 +16,8 @@ export const ALLOWED_EVENTS = Object.freeze([
   'launch_asset_copy',
 ]);
 
+export const PUBLIC_EVENTS = Object.freeze(ALLOWED_EVENTS.filter((event) => event !== 'checkout_complete'));
+
 /**
  * @typedef {object} UtmParams
  * @property {string} [utm_source]
@@ -46,7 +48,20 @@ export const ALLOWED_EVENTS = Object.freeze([
 /** @param {unknown} value @param {number} [maxLen] */
 function cleanToken(value, maxLen = 80) {
   if (typeof value !== 'string') return '';
-  return value.trim().replace(/[^\w./:?&=-]/g, '').slice(0, maxLen);
+  const cleaned = value.trim().replace(/[^\w./:?&=-]/g, '').slice(0, maxLen);
+  return cleaned === '__proto__' || cleaned === 'constructor' || cleaned === 'prototype' ? '' : cleaned;
+}
+
+/** @param {unknown} value */
+function plainCounters(value) {
+  /** @type {Record<string, number>} */
+  const out = Object.create(null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [key, count] of Object.entries(value)) {
+    const safeKey = cleanToken(key, 120);
+    if (safeKey && Number.isInteger(count) && count >= 0) out[safeKey] = count;
+  }
+  return out;
 }
 
 /** @param {URLSearchParams | Record<string, string | undefined>} source @returns {UtmParams} */
@@ -69,10 +84,10 @@ export function extractUtmParams(source) {
 function emptyAnalyticsState() {
   return {
     schemaVersion: 1,
-    counts: {},
-    byPath: {},
-    byUtmSource: {},
-    byUtmCampaign: {},
+    counts: Object.create(null),
+    byPath: Object.create(null),
+    byUtmSource: Object.create(null),
+    byUtmCampaign: Object.create(null),
     recent: [],
   };
 }
@@ -98,7 +113,16 @@ export class FunnelAnalytics {
     }
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8'));
-      return { ...emptyAnalyticsState(), ...parsed };
+      const base = emptyAnalyticsState();
+      return {
+        ...base,
+        ...parsed,
+        counts: plainCounters(parsed.counts),
+        byPath: plainCounters(parsed.byPath),
+        byUtmSource: plainCounters(parsed.byUtmSource),
+        byUtmCampaign: plainCounters(parsed.byUtmCampaign),
+        recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+      };
     } catch {
       return emptyAnalyticsState();
     }
@@ -114,11 +138,12 @@ export class FunnelAnalytics {
 
   /**
    * Record a validated funnel event.
-   * @param {{ event: string, path?: string, sessionId?: string, label?: string, utm?: Record<string, string | undefined> }} input
+   * @param {{ event: string, path?: string, sessionId?: string, label?: string, utm?: Record<string, string | undefined>, trusted?: boolean }} input
    */
   track(input) {
     const event = cleanToken(input.event, 40);
-    if (!ALLOWED_EVENTS.includes(/** @type {any} */ (event))) {
+    const accepted = input.trusted ? ALLOWED_EVENTS : PUBLIC_EVENTS;
+    if (!accepted.includes(/** @type {any} */ (event))) {
       throw new TypeError(`Unsupported analytics event: ${event}`);
     }
     const rawPath = typeof input.path === 'string' ? input.path.trim() : '/';

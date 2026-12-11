@@ -55,6 +55,7 @@ test('end-to-end buyer journey: UTM landing -> test checkout -> signed webhook -
     FRAMINO_SESSION_SECRET: randomBytes(24).toString('hex'),
     FRAMINO_DATA_DIR: dataDir,
     FRAMINO_PRIVATE_ARTIFACTS_DIR: artifactsDir,
+    FRAMINO_EXPOSE_DEV_AUTH_CODE: 'true',
   });
   const app = createWebApp({ config });
   const server = createServer((req, res) => {

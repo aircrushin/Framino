@@ -59,7 +59,9 @@ async function main() {
   });
   /** @type {ReturnType<typeof createWebApp>} */
   let appRef;
-  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  await new Promise((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+  });
   const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
   const port = addr.port;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -73,6 +75,7 @@ async function main() {
     FRAMINO_SESSION_SECRET: randomBytes(24).toString('hex'),
     FRAMINO_DATA_DIR: dataDir,
     FRAMINO_PRIVATE_ARTIFACTS_DIR: artifactsDir,
+    FRAMINO_EXPOSE_DEV_AUTH_CODE: 'true',
   });
   appRef = createWebApp({ config: liveConfig });
 
@@ -165,7 +168,10 @@ async function main() {
         if (route.path === '/skills/title-reveal' && viewport.name === 'desktop') {
           const frameEl = await page.$('iframe[data-preview-frame]');
           const frame = frameEl ? await frameEl.contentFrame() : null;
-          const hasFilmContract = frame ? await frame.evaluate(() => Boolean(window.film && typeof window.film.frame === 'function')) : false;
+          const hasFilmContract = frame ? await frame.evaluate(() => {
+            const previewWindow = /** @type {Window & { film?: { frame?: unknown } }} */ (window);
+            return Boolean(previewWindow.film && typeof previewWindow.film.frame === 'function');
+          }) : false;
           extra = { previewIframeLoaded: hasFilmContract };
           if (!hasFilmContract) failures.push('desktop /skills/title-reveal: live motion preview iframe missing window.film.frame');
         }
