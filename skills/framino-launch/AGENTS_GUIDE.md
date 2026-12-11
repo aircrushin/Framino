@@ -17,7 +17,7 @@ Framino 2.0 does **not** ship or require a standalone LLM runtime, proxy server,
 
 ## Setup in Claude Code
 
-1. Open the Framino repository (or a workspace containing the installed `framino-launch` skill).
+1. Open a checkout of the Framino repository. An installed copy of only the `framino-launch` skill folder is not enough: these commands import `packages/openfilm` and `packages/framino-production`.
 2. Claude Code reads `CLAUDE.md` -> `AGENTS.md` and discovers `skills/framino-launch/SKILL.md`.
 3. Verify local tooling before starting:
    ```sh
@@ -99,13 +99,13 @@ Framino 2.0 does **not** ship or require a standalone LLM runtime, proxy server,
 
 Suppose a 4-shot video reuses an existing valid intro clip (`sh01`), renders `sh02` and `sh04` with motion components, and requests generative AI video only for a bespoke hero b-roll shot (`sh03`) estimated at `$1.20` (`120` cents) under a `$2.00` (`200` cents) budget.
 
-1. **Estimate budget and inspect deterministic route plan (dry-run):**
+1. **Estimate budget and inspect the deterministic route plan (dry-run).** Use the same motion and override flags on both commands, and save the plan:
    ```sh
-   node skills/framino-launch/launch.mjs budget ./mixed-shots.json --budget-cents 200 --overrides ./overrides.json
-   node skills/framino-launch/launch.mjs plan ./mixed-shots.json --budget-cents 200 --overrides ./overrides.json > ./route-plan.json
+   node skills/framino-launch/launch.mjs budget ./mixed-shots.json --budget-cents 200 --auto-motion --overrides ./overrides.json
+   node skills/framino-launch/launch.mjs plan ./mixed-shots.json --budget-cents 200 --auto-motion --overrides ./overrides.json > ./route-plan.json
    ```
-   Notice that `sh03` is `route: "blocked"` with `reason: "approval-required"`, while `planHash` and `reservedCents: 120` are computed deterministically.
-2. **Get explicit user approval** bound to that exact `planHash`, budget cap (`maxBudgetCents: 200`), approved `script` + `storyboard` in `production/manifest.json`, and `providerConfirmation: true`.
+   `budget` selects motion automatically and `plan` does not, so pass `--auto-motion` to both. Otherwise the saved plan is not the plan the person just priced. Notice that `sh03` is `route: "blocked"` with `reason: "approval-required"`, while `planHash` and `reservedCents: 120` are computed deterministically. Put any reused asset on the shot itself (`existingAsset` or `asset`). `budget` does not read a campaign manifest; pass `--manifest` to `plan` when the asset lives only there.
+2. **Get explicit user approval** bound to that exact `planHash`, budget cap (`maxBudgetCents: 200`), and approved `script` + `storyboard` in `production/manifest.json`. Serialize it as `./approval.json` (`state`, `planHash`, `budgetCents`, `reservedCents`, `maxBudgetCents`, `providerConfirmation`, `approvedBy`, `approvedAt`). Do not invent `sessionId`. The next step's `--confirm-spend` binds the spend to that process.
 3. **Always run crash recovery before invoking any paid command:**
    ```sh
    node skills/framino-launch/launch.mjs recover ./my-campaign --dry-run
@@ -114,7 +114,7 @@ Suppose a 4-shot video reuses an existing valid intro clip (`sh01`), renders `sh
 4. **Preflight the approved plan against the Generation Ledger:**
    ```sh
    node skills/framino-launch/launch.mjs prepare-paid ./my-campaign ./route-plan.json \
-     --approval ./approval.json --provider <connected-provider> --model <model>
+     --approval ./approval.json --confirm-spend --provider <connected-provider> --model <model>
    ```
    Inspect `actions[]`: already-succeeded shots are marked `action: "skip"` (`chargeCents: 0`), preventing double charges. Only shots with `action: "dispatch"` proceed through `ledger.mjs` `beginCall` -> `openfilm get video` -> `succeedCall`/`failCall` -> `assets.mjs` `record()` -> `adapter.mjs` `assemble()`.
 

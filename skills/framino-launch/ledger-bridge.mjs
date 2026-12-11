@@ -29,6 +29,8 @@ import {
   record as recordAssetFile,
   validate as validateAssetFile,
 } from '../../packages/framino-production/src/assets.mjs';
+import { posix, resolve } from 'node:path';
+import { computePlanHash } from './router.mjs';
 import {
   assertApproved,
   beginCall,
@@ -44,6 +46,65 @@ import {
 const money = (/** @type {unknown} */ n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;
 const isRecord = (/** @type {unknown} */ x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
+/** Whole seconds `openfilm get video --duration` accepts (get.mjs: integer, 2 to 30). */
+const MIN_PROVIDER_DURATION_SEC = 2;
+const MAX_PROVIDER_DURATION_SEC = 30;
+
+/** A generation length the provider CLI will accept, or null. */
+const providerDuration = (/** @type {unknown} */ seconds) => (
+  typeof seconds === 'number'
+  && Number.isInteger(seconds)
+  && seconds >= MIN_PROVIDER_DURATION_SEC
+  && seconds <= MAX_PROVIDER_DURATION_SEC
+    ? seconds
+    : null
+);
+
+/**
+ * Why a paid shot cannot be dispatched, or null when its generation length is legal.
+ * The timeline length may be trimmed from a longer generated clip, but only when the
+ * route names that generated length so the estimate and the approval cover it.
+ * @param {any} shot @param {any} route
+ */
+/** The length the approved route named, or the shot's timeline length when the route names none. */
+function pinnedDuration(shot, route) {
+  if (isRecord(route) && route.duration != null) return route.duration;
+  return shot?.duration_sec;
+}
+
+function providerDurationProblem(shot, route) {
+  const requested = pinnedDuration(shot, route);
+  if (providerDuration(requested) !== null) return null;
+  return `Shot ${shot?.shot_id ?? '?'} asks for ${String(requested)}s, but openfilm get video takes a whole number`
+    + ` from ${MIN_PROVIDER_DURATION_SEC} to ${MAX_PROVIDER_DURATION_SEC}. To generate a longer clip and trim it,`
+    + ' set the route duration to that generated length so the estimate and approval cover it.';
+}
+
+/**
+ * The id of the session a spend confirmation belongs to. A fresh process is a fresh
+ * session, so a confirmation saved to disk never authorizes the next run. Tests pin it
+ * through FRAMINO_SESSION_ID; a person confirms with `--confirm-spend` in the live run.
+ */
+export function currentSessionId() {
+  return process.env.FRAMINO_SESSION_ID || `pid:${process.pid}`;
+}
+
+/**
+ * Paid dispatch for one project runs one at a time. `beginCall` guards a second take with
+ * an optimistic `updated_at` check, but two writers that stamp the same timestamp both
+ * pass it, so overlapping calls for one take could both reach the provider and both charge.
+ * @type {Map<string, Promise<void>>}
+ */
+const projectLocks = new Map();
+
+/** @template T @param {string} root @param {() => Promise<T>} fn @returns {Promise<T>} */
+function withProjectLock(root, fn) {
+  const previous = projectLocks.get(root) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  projectLocks.set(root, run.then(() => {}, () => {}));
+  return run;
+}
+
 /**
  * Whether a route entry represents a budget-eligible paid generative shot
  * (either already marked `ai-video` or awaiting approval from a dry-run plan).
@@ -56,6 +117,67 @@ function isPaidCandidateRoute(r) {
   return r.route === 'blocked'
     && r.requiresApproval === true
     && (r.reason === 'approval-required' || r.reason === 'manifest-approval-required');
+}
+
+/**
+ * Reasons the router stamps onto a shot only after it has already added the shot's
+ * estimate to `reservedCents`. Dispatch stays closed (`isPaidCandidateRoute`); the hash
+ * and the reservation total still have to count the shot, or a corrected approval cap
+ * for the same plan is rejected as a mismatch.
+ */
+const RESERVED_BLOCK_REASONS = new Set([
+  'approval-required',
+  'manifest-approval-required',
+  'approval-plan-mismatch',
+  'approval-budget-exceeded',
+]);
+
+function isReservedPaidRoute(r) {
+  if (!isRecord(r) || !money(r.estimatedCents)) return false;
+  if (r.route === 'ai-video' || r.route === 'ai-video-candidate') return true;
+  return r.route === 'blocked' && r.requiresApproval === true && RESERVED_BLOCK_REASONS.has(r.reason);
+}
+
+/**
+ * The fingerprint rows a plan hashes, rebuilt from the plan as loaded. Mirrors
+ * `planRoutes`: approval state never enters the hash, so a plan saved before approval
+ * and the same plan saved after it hash identically, while a swapped shot, route,
+ * cost or prompt does not.
+ * @param {any} plan
+ */
+function fingerprintRowsOf(plan) {
+  return (plan?.routes ?? []).map((/** @type {any} */ r) => ({
+    shot_id: r.shot_id,
+    targetRoute: r.route === 'ai-video-candidate' || isReservedPaidRoute(r) ? 'ai-video' : r.route,
+    reason: r.route === 'ai-video-candidate' || isReservedPaidRoute(r) ? 'paid-candidate' : r.reason,
+    asset_id: r.asset_id ?? null,
+    componentId: r.componentId ?? null,
+    version: r.version ?? null,
+    provider: r.provider ?? null,
+    model: r.model ?? null,
+    estimatedCents: r.estimatedCents,
+    manualOverride: r.manualOverride,
+    prompt: r.prompt ?? null,
+    duration: r.duration ?? null,
+    aspectRatio: r.aspectRatio ?? null,
+  }));
+}
+
+/**
+ * Recompute a loaded plan's hash from its own contents.
+ * @param {any} plan
+ * @returns {string | null}
+ */
+export function recomputePlanHash(plan) {
+  if (!isRecord(plan) || !money(plan.budgetCents) || !money(plan.reservedCents) || !Array.isArray(plan.routes)) {
+    return null;
+  }
+  return computePlanHash({
+    version: '2.0',
+    budgetCents: plan.budgetCents,
+    reservedCents: plan.reservedCents,
+    fingerprintRows: fingerprintRowsOf(plan),
+  });
 }
 
 /**
@@ -73,6 +195,7 @@ export function createPlanApproval(plan, {
   approvedBy = 'user',
   maxBudgetCents,
   providerConfirmation = false,
+  sessionId,
   approvedAt = new Date().toISOString(),
 } = {}) {
   if (!isRecord(plan) || typeof plan.planHash !== 'string' || !plan.planHash) {
@@ -96,6 +219,7 @@ export function createPlanApproval(plan, {
     reservedCents: plan.reservedCents,
     maxBudgetCents: cap,
     providerConfirmation: Boolean(providerConfirmation),
+    ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
     approvedBy: String(approvedBy || 'user'),
     approvedAt,
   });
@@ -118,6 +242,16 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
   }
   if (!isRecord(approval) || approval.state !== 'approved') {
     return { ok: false, code: 'approval-required', reason: 'Paid generation requires explicit user approval.' };
+  }
+  // A plan loaded from an editable file can carry any hash string. Recompute it from
+  // the plan's own routes so swapping a shot at the same price fails closed.
+  const recomputed = recomputePlanHash(plan);
+  if (recomputed === null || recomputed !== plan.planHash) {
+    return {
+      ok: false,
+      code: 'approval-plan-mismatch',
+      reason: 'Route plan contents do not reproduce its planHash; the plan file was edited after it was approved.',
+    };
   }
   if (approval.planHash !== plan.planHash) {
     return {
@@ -149,7 +283,7 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
   }
   if (Array.isArray(plan.routes)) {
     const candidateReservedCents = plan.routes
-      .filter((/** @type {any} */ r) => isPaidCandidateRoute(r))
+      .filter((/** @type {any} */ r) => isReservedPaidRoute(r))
       .reduce((/** @type {number} */ sum, /** @type {any} */ r) => sum + r.estimatedCents, 0);
     if (candidateReservedCents !== plan.reservedCents) {
       return {
@@ -166,12 +300,24 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
       reason: `Reserved spend (${plan.reservedCents} cents) exceeds approved budget ceiling (${String(approval.maxBudgetCents)} cents).`,
     };
   }
-  if (requireProviderConfirmation && approval.providerConfirmation !== true) {
-    return {
-      ok: false,
-      code: 'provider-confirmation-required',
-      reason: 'Paid vendor dispatch requires explicit provider spend confirmation in the current session.',
-    };
+  // Plan approval is reusable; the spend confirmation is not. A saved approval that says
+  // providerConfirmation: true only proves an earlier session agreed, so dispatch needs
+  // a confirmation bound to this session's id.
+  if (requireProviderConfirmation) {
+    if (approval.providerConfirmation !== true) {
+      return {
+        ok: false,
+        code: 'provider-confirmation-required',
+        reason: 'Paid vendor dispatch requires explicit provider spend confirmation in the current session.',
+      };
+    }
+    if (typeof approval.sessionId !== 'string' || !approval.sessionId || approval.sessionId !== currentSessionId()) {
+      return {
+        ok: false,
+        code: 'provider-confirmation-required',
+        reason: 'Provider spend confirmation belongs to another session; confirm the spend again in this session.',
+      };
+    }
   }
   if (manifest) {
     try {
@@ -202,6 +348,12 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
 export function buildOpenfilmGetVideoArgs({ shot_id, take, provider, model, request }) {
   if (!provider || !model) throw new TypeError('Provider and model are required to build openfilm get video arguments');
   if (!request?.prompt) throw new TypeError('A prompt is required to build openfilm get video arguments');
+  if (providerDuration(request.duration) === null) {
+    throw new TypeError(
+      `--duration must be a whole number of seconds from ${MIN_PROVIDER_DURATION_SEC} to ${MAX_PROVIDER_DURATION_SEC}`
+      + ` (openfilm get video rejects ${String(request?.duration)}); the shot's timeline length is separate from the generated length`,
+    );
+  }
   return [
     'get', 'video',
     '--via', String(provider),
@@ -215,12 +367,41 @@ export function buildOpenfilmGetVideoArgs({ shot_id, take, provider, model, requ
 }
 
 /**
- * Inspect a manifest's ledger for a single shot and determine the safe checkpoint action.
- * Prevents double-charging if any take for the shot already succeeded.
+ * What the ledger already committed for one shot, independent of how the current plan
+ * routes it. A shot that succeeded and is now routed `reuse` still consumed its
+ * reservation and its generated seconds; dropping it from the count would let a later
+ * plan spend the same budget and generation cap twice.
  * @param {Record<string, any>} manifest
  * @param {string} shot_id
+ * @param {number} [fallbackCents] the current plan's estimate, used only when the task
+ *   predates reservations (a reservation, once written, always wins)
  */
-export function inspectShotLedger(manifest, shot_id) {
+function committedForShot(manifest, shot_id, fallbackCents = 0) {
+  const tasks = (manifest.tasks ?? []).filter((/** @type {any} */ t) => t.shot_id === shot_id);
+  const committed = tasks.filter((/** @type {any} */ t) => t.state === 'succeeded' || t.state === 'running');
+  const cents = committed.reduce((/** @type {number} */ sum, /** @type {any} */ t) => {
+    const reserved = manifest.reservations?.[t.task_id]?.cents;
+    return sum + (money(reserved) ? reserved : fallbackCents);
+  }, 0);
+  const seconds = committed.reduce(
+    (/** @type {number} */ sum, /** @type {any} */ t) => sum + (typeof t.request?.duration === 'number' ? t.request.duration : 0),
+    0,
+  );
+  return { tasks: committed.length, cents, seconds };
+}
+
+/**
+ * Inspect a manifest's ledger for a single shot and determine the safe checkpoint action.
+ * Prevents double-charging if any take for the shot already succeeded.
+ *
+ * A task the ledger calls `succeeded` is only skippable while its clip is still on disk.
+ * When recovery already found that clip missing, reporting `skip` would hide a shot that
+ * needs a new take, so the result says `recover-first` instead.
+ * @param {Record<string, any>} manifest
+ * @param {string} shot_id
+ * @param {{ missingClip?: boolean }} [options]
+ */
+export function inspectShotLedger(manifest, shot_id, { missingClip = false } = {}) {
   const tasks = (manifest.tasks ?? []).filter((/** @type {any} */ t) => t.shot_id === shot_id);
   const running = tasks.find((/** @type {any} */ t) => t.state === 'running');
   if (running) {
@@ -230,6 +411,16 @@ export function inspectShotLedger(manifest, shot_id) {
   const succeeded = tasks.find((/** @type {any} */ t) => t.state === 'succeeded');
   if (succeeded) {
     const take = takeOfTask(succeeded) ?? 1;
+    if (missingClip) {
+      return {
+        action: 'recover-first',
+        task: succeeded,
+        shot: shot_id,
+        take,
+        reason: 'succeeded clip is missing on disk; recover it to abandoned before retrying as a new take',
+        tasksCount: tasks.length,
+      };
+    }
     return { ...planCall(manifest, shot_id, take), tasksCount: tasks.length };
   }
   const last = tasks[tasks.length - 1] ?? null;
@@ -297,6 +488,7 @@ export async function recoverProject(root, {
         }
       }
     }
+    const missingShots = new Set(wouldAbandon.map((item) => item.shot_id));
     return {
       ok: true,
       dryRun: true,
@@ -304,7 +496,7 @@ export async function recoverProject(root, {
       abandoned: wouldAbandon,
       resumePlan: (before.shots ?? []).map((/** @type {any} */ s) => ({
         shot_id: s.shot_id,
-        ...inspectShotLedger(before, s.shot_id),
+        ...inspectShotLedger(before, s.shot_id, { missingClip: missingShots.has(s.shot_id) }),
       })),
     };
   }
@@ -313,15 +505,22 @@ export async function recoverProject(root, {
   /** @type {string[]} */
   const recordedAssets = [];
   if (recordRecoveredAssets && typeof record === 'function') {
+    // Settle tasks that succeeded without ever being registered: a crash between
+    // succeedCall and record() must not require another provider call. A shot that
+    // already has a valid selected take keeps it.
     const mid = await readManifest(root);
-    for (const item of outcome.resolved ?? []) {
-      if (item.to !== 'succeeded') continue;
-      const task = (mid.tasks ?? []).find((/** @type {any} */ t) => t.task_id === item.task_id);
-      if (!task) continue;
+    const pending = (mid.tasks ?? []).filter((/** @type {any} */ t) => {
+      if (t.state !== 'succeeded') return false;
+      const shot = (mid.shots ?? []).find((/** @type {any} */ s) => s.shot_id === t.shot_id);
+      if (typeof shot?.selected_take === 'string' && shot.selected_take) {
+        const selected = (mid.assets ?? []).find((/** @type {any} */ a) => a.asset_id === shot.selected_take);
+        if (selected?.status === 'valid') return false;
+      }
+      return !(mid.assets ?? []).some((/** @type {any} */ a) => a.asset_id === t.asset_id && a.status === 'valid');
+    });
+    for (const task of pending) {
       const take = takeOfTask(task);
       if (!Number.isInteger(take)) continue;
-      const existing = (mid.assets ?? []).find((/** @type {any} */ a) => a.asset_id === task.asset_id && a.status === 'valid');
-      if (existing) continue;
       const shot = (mid.shots ?? []).find((/** @type {any} */ s) => s.shot_id === task.shot_id);
       const src = task.receipt?.src ?? videoPath(task.shot_id, /** @type {number} */ (take));
       const origin = recoveredOrigin ?? (task.provider === 'openfilm-service' ? 'openfilm-service' : `provider:${task.provider}`);
@@ -335,19 +534,24 @@ export async function recoverProject(root, {
         model: task.model,
         task_id: task.task_id,
       }, { duration: shot?.duration_sec ?? null, now });
-      if (recorded?.asset?.status === 'valid') {
-        recordedAssets.push(recorded.asset.asset_id);
-        await updateManifest(root, (m) => {
-          const target = m.shots.find((/** @type {any} */ s) => s.shot_id === task.shot_id);
-          if (!target) return;
-          if (!Array.isArray(target.takes)) target.takes = [];
-          if (!target.takes.includes(recorded.asset.asset_id)) target.takes.push(recorded.asset.asset_id);
-          target.selected_take = recorded.asset.asset_id;
-        }, { now });
-      }
+      if (recorded?.asset?.status !== 'valid') continue;
+      recordedAssets.push(recorded.asset.asset_id);
+      await updateManifest(root, (m) => {
+        const target = m.shots.find((/** @type {any} */ s) => s.shot_id === task.shot_id);
+        if (!target) return;
+        const selected = (m.assets ?? []).find((/** @type {any} */ a) => a.asset_id === target.selected_take);
+        if (selected?.status === 'valid') return;
+        if (!Array.isArray(target.takes)) target.takes = [];
+        if (!target.takes.includes(recorded.asset.asset_id)) target.takes.push(recorded.asset.asset_id);
+        target.selected_take = recorded.asset.asset_id;
+      }, { now });
     }
   }
   const after = await readManifest(root);
+  const abandonedShots = new Set((outcome.abandoned ?? []).map((/** @type {any} */ item) => {
+    const task = (after.tasks ?? []).find((/** @type {any} */ t) => t.task_id === item.task_id);
+    return task?.shot_id ?? null;
+  }));
   return {
     ok: true,
     dryRun: false,
@@ -356,7 +560,7 @@ export async function recoverProject(root, {
     recordedAssets,
     resumePlan: (after.shots ?? []).map((/** @type {any} */ s) => ({
       shot_id: s.shot_id,
-      ...inspectShotLedger(after, s.shot_id),
+      ...inspectShotLedger(after, s.shot_id, { missingClip: abandonedShots.has(s.shot_id) }),
     })),
   };
 }
@@ -376,6 +580,81 @@ export async function recoverProject(root, {
  *   now?: string,
  * }} [options]
  */
+/**
+ * One check-and-begin at a time per project. `updateManifest` has no lock: two begins that
+ * both read the manifest before either write would each pass the "no task yet" check and
+ * both call the provider. The queue makes the second begin fail before its executor runs.
+ * @type {Map<string, Promise<void>>}
+ */
+const projectTurns = new Map();
+
+/** @param {string} root @param {() => Promise<any>} fn */
+function withProjectTurn(root, fn) {
+  const key = resolve(root);
+  const previous = projectTurns.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(fn);
+  const settled = run.then(() => {}, () => {});
+  projectTurns.set(key, settled);
+  settled.finally(() => {
+    if (projectTurns.get(key) === settled) projectTurns.delete(key);
+  });
+  return run;
+}
+
+/** @param {any} plan */
+function planShapeError(plan) {
+  if (!isRecord(plan) || !Array.isArray(plan.routes)) return 'Route plan needs a routes array.';
+  if (plan.routes.some((/** @type {any} */ r) => !isRecord(r) || typeof r.shot_id !== 'string' || !r.shot_id)) {
+    return 'Every route must be an object with a shot_id.';
+  }
+  return null;
+}
+
+/**
+ * The prompt and aspect the approved route pinned. The pin wins over the live manifest,
+ * and a manifest value that differs is refused. A route that pinned nothing falls back to
+ * the manifest so a plan that never stored the field can still name the shot it was built from.
+ * @param {any} shot @param {any} route @param {any} manifest
+ */
+function approvedMedia(shot, route, manifest) {
+  const promptPin = typeof route?.prompt === 'string' && route.prompt ? route.prompt : null;
+  const manifestPrompt = typeof shot?.generation_prompt === 'string' ? shot.generation_prompt : '';
+  if (promptPin && manifestPrompt && manifestPrompt !== promptPin) {
+    return {
+      ok: false,
+      message: `Shot ${shot.shot_id} prompt in the manifest differs from the approved route; re-plan and re-approve it.`,
+    };
+  }
+  const prompt = promptPin || manifestPrompt;
+  if (!prompt) {
+    return { ok: false, message: `Shot ${shot?.shot_id ?? '?'} has no prompt on the approved route.` };
+  }
+  const aspectPin = typeof route?.aspectRatio === 'string' && route.aspectRatio ? route.aspectRatio : null;
+  const manifestAspect = shot?.aspect_ratio ?? manifest?.brief?.aspect_ratio ?? null;
+  if (aspectPin && manifestAspect && manifestAspect !== aspectPin) {
+    return {
+      ok: false,
+      message: `Shot ${shot.shot_id} aspect ratio in the manifest differs from the approved route; re-plan and re-approve it.`,
+    };
+  }
+  return { ok: true, prompt, aspect_ratio: aspectPin || manifestAspect };
+}
+
+/** A charge the executor actually reported, or null when the provider's bill is unknown. @param {any} outcome */
+function observedCharge(outcome) {
+  return money(outcome?.chargedCents) ? outcome.chargedCents : null;
+}
+
+/** A project-relative path, compared after slash and `.` normalization. Absolute paths are refused. */
+function canonicalAssetPath(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const slashed = value.trim().replace(/\\/g, '/');
+  if (posix.isAbsolute(slashed)) return null;
+  const norm = posix.normalize(slashed);
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/')) return null;
+  return norm;
+}
+
 export async function preparePaidPlan(root, plan, {
   approval = null,
   provider = 'unconfigured',
@@ -385,6 +664,20 @@ export async function preparePaidPlan(root, plan, {
   validate = validateAssetFile,
   now = new Date().toISOString(),
 } = {}) {
+  const shape = planShapeError(plan);
+  if (shape) {
+    return {
+      ok: false,
+      dryRun,
+      planHash: isRecord(plan) && typeof plan.planHash === 'string' ? plan.planHash : null,
+      approvalCheck: { ok: false, code: 'invalid_plan', reason: shape },
+      recovery: { ok: false, dryRun, resolved: [], abandoned: [], resumePlan: [] },
+      budget: {
+        ceilingCents: 0, alreadyCommittedCents: 0, plannedSpendCents: 0, totalProjectedCents: 0, remainingCents: 0,
+      },
+      actions: [],
+    };
+  }
   const recovery = await recoverProject(root, { dryRun, validate, now });
   const manifest = await readManifest(root);
   const approvalCheck = verifyPlanApproval(plan, approval, manifest, { requireProviderConfirmation: true });
@@ -395,19 +688,21 @@ export async function preparePaidPlan(root, plan, {
     ? Math.min(plan.budgetCents, approval.maxBudgetCents)
     : plan.budgetCents;
   const shotsById = new Map((manifest.shots ?? []).map((/** @type {any} */ s) => [s.shot_id, s]));
+  const estimateByShot = new Map(
+    (plan.routes ?? [])
+      .filter((/** @type {any} */ r) => money(r.estimatedCents))
+      .map((/** @type {any} */ r) => [r.shot_id, r.estimatedCents]),
+  );
   let alreadyCommittedCents = 0;
   let plannedSpendCents = 0;
   let generatedSeconds = 0;
 
-  // Account for already-succeeded and in-flight running paid shots so resume never exceeds budget or limits
-  for (const r of plan.routes ?? []) {
-    if (!isPaidCandidateRoute(r)) continue;
-    const ledgerState = inspectShotLedger(manifest, r.shot_id);
-    const shot = shotsById.get(r.shot_id);
-    if (ledgerState.action === 'skip' || ledgerState.action === 'resolve') {
-      alreadyCommittedCents += r.estimatedCents;
-      if (shot?.duration_sec) generatedSeconds += shot.duration_sec;
-    }
+  // Count every succeeded or in-flight task, whatever the current plan routes that shot
+  // as. A clip now reused still spent its reservation and its generated seconds.
+  for (const shot of manifest.shots ?? []) {
+    const committed = committedForShot(manifest, shot.shot_id, estimateByShot.get(shot.shot_id) ?? 0);
+    alreadyCommittedCents += committed.cents;
+    generatedSeconds += committed.seconds;
   }
 
   const actions = [];
@@ -429,7 +724,32 @@ export async function preparePaidPlan(root, plan, {
       actions.push({ shot_id: r.shot_id, route: 'ai-video', action: 'blocked', reason: 'shot-not-in-manifest', chargeCents: 0 });
       continue;
     }
-    const ledgerState = inspectShotLedger(manifest, r.shot_id);
+    const durationProblem = providerDurationProblem(shot, r);
+    if (durationProblem) {
+      actions.push({
+        shot_id: r.shot_id,
+        route: 'ai-video',
+        action: 'blocked',
+        reason: 'unsupported-duration',
+        explanation: durationProblem,
+        chargeCents: 0,
+      });
+      continue;
+    }
+    const ledgerState = inspectShotLedger(manifest, r.shot_id, {
+      missingClip: recovery.abandoned.some((/** @type {any} */ item) => item.shot_id === r.shot_id),
+    });
+    if (ledgerState.action === 'recover-first') {
+      actions.push({
+        shot_id: r.shot_id,
+        route: 'ai-video',
+        action: 'blocked',
+        reason: 'succeeded-clip-missing-recover-first',
+        task_id: ledgerState.task?.task_id ?? null,
+        chargeCents: 0,
+      });
+      continue;
+    }
     if (ledgerState.action === 'skip') {
       actions.push({
         shot_id: r.shot_id,
@@ -465,7 +785,20 @@ export async function preparePaidPlan(root, plan, {
       });
       continue;
     }
-    if (generatedSeconds + shot.duration_sec > maxGenSec) {
+    const media = approvedMedia(shot, r, manifest);
+    if (!media.ok) {
+      actions.push({
+        shot_id: r.shot_id,
+        route: 'ai-video',
+        action: 'blocked',
+        reason: 'request-plan-mismatch',
+        explanation: media.message,
+        chargeCents: 0,
+      });
+      continue;
+    }
+    const generatedSec = providerDuration(pinnedDuration(shot, r));
+    if (generatedSeconds + generatedSec > maxGenSec) {
       actions.push({
         shot_id: r.shot_id,
         route: 'ai-video',
@@ -490,9 +823,9 @@ export async function preparePaidPlan(root, plan, {
     const shotProvider = r.provider ?? provider;
     const shotModel = r.model ?? model;
     const req = {
-      prompt: shot.generation_prompt,
-      duration: shot.duration_sec,
-      aspect_ratio: shot.aspect_ratio ?? manifest.brief.aspect_ratio,
+      prompt: media.prompt,
+      duration: generatedSec,
+      aspect_ratio: media.aspect_ratio,
       resolution,
       first_frame_sha256: null,
       last_frame_sha256: null,
@@ -529,7 +862,7 @@ export async function preparePaidPlan(root, plan, {
       continue;
     }
     plannedSpendCents += r.estimatedCents;
-    generatedSeconds += shot.duration_sec;
+    generatedSeconds += generatedSec;
     actions.push({
       shot_id: r.shot_id,
       route: 'ai-video',
@@ -591,7 +924,11 @@ export async function preparePaidPlan(root, plan, {
  *   now?: string,
  * }} spec
  */
-export async function executePaidShot(root, {
+export function executePaidShot(root, spec) {
+  return withProjectLock(root, () => dispatchPaidShot(root, spec));
+}
+
+async function dispatchPaidShot(root, {
   plan,
   approval,
   shot_id,
@@ -668,7 +1005,52 @@ export async function executePaidShot(root, {
     });
   }
 
-  // Guard 2: Enforce max_takes_per_shot and budget ceiling across committed + current spend
+  // Guard 2: the request is the one the approved plan named. A caller cannot swap the
+  // prompt, the length, the provider or the model after approval; reference frames are
+  // the only thing added here, and they are recorded on the task before the call.
+  const durationProblem = providerDurationProblem(shot, route);
+  if (durationProblem) {
+    throw new ManifestError({ code: 'invalid_request', message: durationProblem, retryable: false });
+  }
+  const generatedSec = providerDuration(pinnedDuration(shot, route));
+  const boundProvider = route.provider ?? provider;
+  const boundModel = route.model ?? model;
+  const media = approvedMedia(shot, route, manifest);
+  if (!media.ok) {
+    throw new ManifestError({ code: 'invalid_request', message: media.message, retryable: false });
+  }
+  const bound = {
+    prompt: media.prompt,
+    duration: generatedSec,
+    aspect_ratio: media.aspect_ratio,
+    resolution,
+  };
+  const drift = (/** @type {Record<string, unknown>} */ overrides) => Object.entries(overrides)
+    .filter(([, value]) => value !== undefined)
+    .find(([key, value]) => bound[/** @type {keyof typeof bound} */ (key)] !== value);
+  const drifted = drift({
+    prompt: request?.prompt,
+    duration: request?.duration,
+    aspect_ratio: request?.aspect_ratio,
+    resolution: request?.resolution,
+  });
+  if (drifted || (provider && route.provider && provider !== route.provider) || (model && route.model && model !== route.model)) {
+    throw new ManifestError({
+      code: 'invalid_request',
+      message: `Shot ${shot_id} would run a request the approved plan did not name`
+        + ` (${drifted ? drifted[0] : 'provider or model'} changed); re-plan and re-approve it`,
+      retryable: false,
+    });
+  }
+  const req = {
+    ...bound,
+    first_frame_sha256: request?.first_frame_sha256 ?? null,
+    last_frame_sha256: request?.last_frame_sha256 ?? null,
+    reference_sha256s: request?.reference_sha256s ?? [],
+  };
+
+  // Guard 3: budget and generation cap count every committed task, not only shots the
+  // current plan still routes as paid. A clip now reused still spent its reservation.
   const take = ledgerState.next_take ?? nextTake(manifest, shot_id);
   const maxTakes = manifest.brief?.limits?.max_takes_per_shot ?? 3;
   if (take > maxTakes) {
@@ -680,15 +1062,11 @@ export async function executePaidShot(root, {
   }
   let spentCents = 0;
   let generatedSeconds = 0;
-  const shotsById = new Map((manifest.shots ?? []).map((/** @type {any} */ s) => [s.shot_id, s]));
-  for (const r of plan.routes ?? []) {
-    if (r.shot_id === shot_id) continue;
-    const otherState = inspectShotLedger(manifest, r.shot_id);
-    if (isPaidCandidateRoute(r) && (otherState.action === 'skip' || otherState.action === 'resolve')) {
-      spentCents += r.estimatedCents;
-      const otherShot = shotsById.get(r.shot_id);
-      if (otherShot?.duration_sec) generatedSeconds += otherShot.duration_sec;
-    }
+  for (const other of manifest.shots ?? []) {
+    if (other.shot_id === shot_id) continue;
+    const committed = committedForShot(manifest, other.shot_id, 0);
+    spentCents += committed.cents;
+    generatedSeconds += committed.seconds;
   }
   const ceiling = Math.min(plan.budgetCents, approval.maxBudgetCents);
   if (spentCents + route.estimatedCents > ceiling) {
@@ -699,26 +1077,26 @@ export async function executePaidShot(root, {
     });
   }
   const maxGenSec = manifest.brief?.limits?.max_generated_seconds ?? Infinity;
-  if (generatedSeconds + shot.duration_sec > maxGenSec) {
+  if (generatedSeconds + generatedSec > maxGenSec) {
     throw new ManifestError({
       code: 'invalid_request',
-      message: `Executing ${shot_id} (${shot.duration_sec}s) would exceed brief.limits.max_generated_seconds (${maxGenSec}s)`,
+      message: `Executing ${shot_id} (${generatedSec}s) would exceed brief.limits.max_generated_seconds (${maxGenSec}s)`,
       retryable: false,
     });
   }
 
-  // Guard 3: Build canonical request and write `running` task atomically BEFORE calling provider
-  const req = {
-    prompt: request?.prompt ?? shot.generation_prompt,
-    duration: request?.duration ?? shot.duration_sec,
-    aspect_ratio: request?.aspect_ratio ?? shot.aspect_ratio ?? manifest.brief.aspect_ratio,
-    resolution: request?.resolution ?? resolution,
-    first_frame_sha256: request?.first_frame_sha256 ?? null,
-    last_frame_sha256: request?.last_frame_sha256 ?? null,
-    reference_sha256s: request?.reference_sha256s ?? [],
-  };
-  const cliArgs = buildOpenfilmGetVideoArgs({ shot_id, take, provider, model, request: req });
-  const task = await beginCall(root, { shot: shot_id, take, provider, model, request: req }, { now });
+  // Guard 4: write the running task, with its reservation, before the provider. The
+  // per-project queue holds the read and the write together. beginCall alone cannot:
+  // two calls can both read "no task" before either write lands, and both then dispatch.
+  const cliArgs = buildOpenfilmGetVideoArgs({ shot_id, take, provider: boundProvider, model: boundModel, request: req });
+  const task = await withProjectTurn(root, async () => {
+    const started = await beginCall(root, { shot: shot_id, take, provider: boundProvider, model: boundModel, request: req }, { now });
+    await updateManifest(root, (m) => {
+      if (!isRecord(m.reservations)) m.reservations = {};
+      m.reservations[started.task_id] = { shot_id, take, cents: route.estimatedCents, request_key: started.request_key };
+    }, { now });
+    return started;
+  });
 
   // Call caller-supplied executor. If it throws unexpectedly (simulated crash), task stays `running` for recoverProject().
   const outcome = await executor({
@@ -749,13 +1127,38 @@ export async function executePaidShot(root, {
       take,
       task_id: task.task_id,
       error,
-      chargedCents: 0,
+      estimatedCents: route.estimatedCents,
+      chargedCents: observedCharge(outcome),
     };
   }
 
-  // Validate landed media on disk before marking task succeeded
-  const landedPath = outcome.receipt?.src ?? videoPath(shot_id, take);
-  const validation = await validate(landedPath, { root, kind: 'video', duration: shot.duration_sec });
+  // Validate the clip that belongs to THIS take. A receipt naming another take's file,
+  // including a `./` or backslash spelling of it, is refused. A receipt with no src
+  // still lands on the expected take file.
+  const expectedPath = videoPath(shot_id, take);
+  const namedSrc = outcome.receipt?.src ?? null;
+  const namedPath = namedSrc === null ? null : canonicalAssetPath(namedSrc);
+  if (namedSrc !== null && namedPath !== canonicalAssetPath(expectedPath)) {
+    const error = {
+      code: 'asset_invalid',
+      message: `Receipt for ${shot_id} take ${take} names ${namedSrc}, not the reserved take file ${expectedPath}`,
+      retryable: true,
+    };
+    await failCall(root, { shot: shot_id, take, error }, { now });
+    return {
+      ok: false,
+      status: 'failed',
+      haltRun: false,
+      shot_id,
+      take,
+      task_id: task.task_id,
+      error,
+      estimatedCents: route.estimatedCents,
+      chargedCents: observedCharge(outcome),
+    };
+  }
+  const landedPath = expectedPath;
+  const validation = await validate(landedPath, { root, kind: 'video', duration: generatedSec });
   if (validation.status !== 'valid') {
     const error = {
       code: 'asset_invalid',
@@ -771,7 +1174,8 @@ export async function executePaidShot(root, {
       take,
       task_id: task.task_id,
       error,
-      chargedCents: 0,
+      estimatedCents: route.estimatedCents,
+      chargedCents: observedCharge(outcome),
     };
   }
 
@@ -796,7 +1200,29 @@ export async function executePaidShot(root, {
       provider: actualProvider,
       model: actualModel,
       task_id: task.task_id,
-    }, { duration: shot.duration_sec, now });
+    }, { duration: generatedSec, now });
+    // record() keeps a broken file as an invalid entry instead of throwing. Selecting it
+    // would hand the adapter a shot with nothing playable while reporting success.
+    if (recorded?.asset?.status !== 'valid') {
+      return {
+        ok: false,
+        status: 'unregistered',
+        haltRun: false,
+        shot_id,
+        take,
+        task_id: task.task_id,
+        receipt,
+        asset: recorded?.asset ?? null,
+        error: {
+          code: 'asset_invalid',
+          message: `Take ${take} of ${shot_id} was generated but did not register as a valid asset`
+            + ` (${recorded?.asset?.invalid_reason ?? 'unknown'}); the provider call already happened, so retry as a new take`,
+          retryable: true,
+        },
+        estimatedCents: route.estimatedCents,
+        chargedCents: observedCharge(outcome),
+      };
+    }
     recordedAsset = recorded.asset;
     await updateManifest(root, (m) => {
       const target = m.shots.find((/** @type {any} */ s) => s.shot_id === shot_id);
@@ -817,7 +1243,8 @@ export async function executePaidShot(root, {
     model: actualModel,
     receipt,
     asset: recordedAsset,
-    chargedCents: route.estimatedCents,
+    estimatedCents: route.estimatedCents,
+    chargedCents: observedCharge(outcome),
   };
 }
 

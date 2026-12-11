@@ -14,8 +14,9 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   VERSION as MOTION_VERSION,
@@ -63,21 +64,43 @@ const isRecord = (/** @type {unknown} */ x) => x !== null && typeof x === 'objec
  * @param {unknown} input
  * @returns {{ major: number, minor: number, patch: number, prerelease: (string|number)[], build: string|null, raw: string } | null}
  */
+/** A semver numeric identifier, or null when it is not a safe integer (so 2^53 and 2^53+1 cannot compare equal). */
+function exactSafeInteger(raw) {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) return null;
+  return n;
+}
+
 export function parseSemver(input) {
   if (typeof input !== 'string') return null;
   const trimmed = input.trim();
   const m = SEMVER_RE.exec(trimmed);
   if (!m) return null;
-  const prerelease = m[4]
-    ? m[4].split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
-    : [];
+  const major = exactSafeInteger(m[1]);
+  const minor = exactSafeInteger(m[2]);
+  const patch = exactSafeInteger(m[3]);
+  if (major === null || minor === null || patch === null) return null;
+  /** @type {(string|number)[]} */
+  const prerelease = [];
+  if (m[4]) {
+    for (const part of m[4].split('.')) {
+      if (/^\d+$/.test(part)) {
+        const n = exactSafeInteger(part);
+        if (n === null) return null;
+        prerelease.push(n);
+      } else {
+        prerelease.push(part);
+      }
+    }
+  }
   return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
+    major,
+    minor,
+    patch,
     prerelease,
     build: m[5] ?? null,
-    raw: `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${m[4] ? `-${m[4]}` : ''}${m[5] ? `+${m[5]}` : ''}`,
+    raw: `${major}.${minor}.${patch}${m[4] ? `-${m[4]}` : ''}${m[5] ? `+${m[5]}` : ''}`,
   };
 }
 
@@ -434,7 +457,13 @@ export function validateComponentParams(input, { adapter = defaultRegistryAdapte
 
   const def = adapter.component(id);
   const versionConstraint = expectedVersion ?? input.expectedVersion ?? input.version;
-  if (versionConstraint != null && !satisfiesVersion(def.version, versionConstraint)) {
+  if (versionConstraint != null && typeof versionConstraint !== 'string') {
+    errors.push({
+      path: 'version',
+      code: 'invalid_version_constraint',
+      message: 'Version constraint must be a semver range string',
+    });
+  } else if (typeof versionConstraint === 'string' && !satisfiesVersion(def.version, versionConstraint)) {
     errors.push({
       path: 'version',
       code: 'version_mismatch',
@@ -478,26 +507,39 @@ export function validateComponentParams(input, { adapter = defaultRegistryAdapte
       }
     }
     const merged = { ...def.props, ...overrides };
+    const schema = def.propSchema ?? {};
     for (const [key, value] of Object.entries(merged)) {
       if (!Object.hasOwn(def.props, key)) continue;
-      if (key === 'background' || key === 'accentColor') {
+      const rule = schema[key] ?? (
+        key === 'background' || key === 'accentColor' ? { type: 'color' }
+          : key === 'value' || typeof def.props[key] === 'number' ? { type: 'number', min: -1e9, max: 1e9 }
+            : key === 'screenshot' ? { type: 'asset-path' }
+              : { type: 'string', maxLength: key === 'initials' ? 4 : 160 }
+      );
+      if (rule.type === 'color') {
         if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) {
           errors.push({ path: `props.${key}`, code: 'invalid_color', message: `${key} must be a 6-digit hex color (e.g. #64836D)` });
         }
-      } else if (key === 'value') {
-        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e9) {
-          errors.push({ path: `props.${key}`, code: 'invalid_metric', message: 'value must be a finite number with |value| <= 1e9' });
+      } else if (rule.type === 'number') {
+        const min = rule.min ?? -1e9;
+        const max = rule.max ?? 1e9;
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+          errors.push({
+            path: `props.${key}`,
+            code: key === 'value' ? 'invalid_metric' : 'invalid_number',
+            message: key === 'value' ? 'value must be a finite number with |value| <= 1e9' : `${key} must be a finite number`,
+          });
         }
-      } else if (key === 'screenshot') {
+      } else if (rule.type === 'asset-path') {
         if (value !== '' && (typeof value !== 'string' || !SAFE_RASTER_RE.test(value))) {
           errors.push({
             path: `props.${key}`,
             code: 'invalid_asset_path',
-            message: 'screenshot must be empty or a safe project-relative raster path under assets/ (.png, .jpg, .jpeg, .webp)',
+            message: `${key} must be empty or a safe project-relative raster path under assets/ (.png, .jpg, .jpeg, .webp)`,
           });
         }
       } else {
-        const maxLen = key === 'initials' ? 4 : 160;
+        const maxLen = rule.maxLength ?? (key === 'initials' ? 4 : 160);
         if (typeof value !== 'string' || value.length > maxLen) {
           errors.push({ path: `props.${key}`, code: 'invalid_text', message: `${key} must be a string of at most ${maxLen} characters` });
         }
@@ -571,15 +613,42 @@ export function computeSkillDigest(folder) {
  * @param {string} mine
  * @returns {{ schemaVersion: number, skills: Record<string, any> }}
  */
+/**
+ * Read the skill lock. A missing lock is an empty one; a lock that exists but cannot be
+ * parsed is reported as `corrupt` and never silently replaced, because rewriting it
+ * would drop the integrity record of everything already installed.
+ * @param {string} mine
+ * @returns {{ schemaVersion: number, skills: Record<string, any>, corrupt?: { code: string, message: string } }}
+ */
 export function readSkillLock(mine = mySkillsDir()) {
   const file = join(mine, SKILL_LOCK_FILE);
+  if (!existsSync(file)) return { schemaVersion: 1, skills: {} };
+  /** @type {unknown} */
+  let parsed;
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    if (isRecord(parsed) && isRecord(parsed.skills)) {
-      return { schemaVersion: 1, skills: { ...parsed.skills } };
-    }
-  } catch { /* missing or unreadable lockfile treated as empty */ }
-  return { schemaVersion: 1, skills: {} };
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    return {
+      schemaVersion: 1,
+      skills: {},
+      corrupt: { code: 'corrupt_lock', message: `Skill lock ${file} is not valid JSON (${err instanceof Error ? err.message : String(err)})` },
+    };
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.skills)) {
+    return {
+      schemaVersion: 1,
+      skills: {},
+      corrupt: { code: 'corrupt_lock', message: `Skill lock ${file} has no skills record` },
+    };
+  }
+  return { schemaVersion: 1, skills: { ...parsed.skills } };
+}
+
+/** Refuse to install or update against a lock that cannot be trusted. @param {ReturnType<typeof readSkillLock>} lock */
+function assertLockWritable(lock) {
+  if (lock.corrupt) {
+    throw Object.assign(new Error(`${lock.corrupt.message}; refusing to overwrite it`), { code: 'corrupt_lock' });
+  }
 }
 
 /**
@@ -629,6 +698,7 @@ export function querySkills({
   const lock = readSkillLock(mine);
   /** @type {Map<string, any>} */
   const byUid = new Map();
+  const lockCorrupt = lock.corrupt ?? null;
   const add = (/** @type {any} */ skill, /** @type {string} */ src) => {
     const normalized = {
       uid: skill.uid,
@@ -642,6 +712,7 @@ export function querySkills({
       scripts: skill.scripts ?? [],
       shown: skill.shown ?? null,
       lock: lock.skills[skill.uid] ?? null,
+      lockCorrupt,
     };
     if (!byUid.has(normalized.uid)) byUid.set(normalized.uid, normalized);
   };
@@ -784,11 +855,12 @@ export async function installSkill(from, {
       return { ok: true, dryRun: true, action: 'install', source: staged.origin, skills: inspected };
     }
 
+    const lock = readSkillLock(mine);
+    assertLockWritable(lock);
+
     const installed = staged.isRemote && staged.staging
       ? await commitSkills(staged.staging, { mine })
       : await addSkills(/** @type {string} */ (staged.folder), { mine, origin: staged.origin });
-
-    const lock = readSkillLock(mine);
     const records = installed.map((skill) => {
       const sha256 = computeSkillDigest(skill.folder);
       const prev = lock.skills[skill.uid];
@@ -855,6 +927,7 @@ export async function updateSkill(target, {
   }
   const current = matches[0];
   const lock = readSkillLock(mine);
+  assertLockWritable(lock);
   const currentLock = lock.skills[current.uid] ?? null;
   const origins = skillOrigins(mine);
   const origin = origins[basename(current.folder)] ?? currentLock?.origin ?? null;
@@ -868,7 +941,7 @@ export async function updateSkill(target, {
 
   const staged = await stageSkillSource(sourceAddress, { cwd, mine, fetch });
   try {
-    const candidate = staged.skills.find((s) => s.uid === current.uid || s.name === current.name);
+    const candidate = staged.skills.find((s) => s.uid === current.uid);
     if (!candidate) {
       throw Object.assign(
         new Error(`Source ${sourceAddress} does not contain skill ${current.name}`),
@@ -920,10 +993,24 @@ export async function updateSkill(target, {
       };
     }
 
-    const updated = staged.isRemote && staged.staging
-      ? await commitSkills(staged.staging, { mine })
-      : await addSkills(candidate.folder, { mine, origin: staged.origin });
-    const kept = updated.find((s) => s.name === current.name) ?? updated[0];
+    // Commit only the skill that passed the version and digest checks above. A source
+    // folder can hold several skills, and installing all of them would add skills that
+    // were never preflighted.
+    const stagedSkill = await mkdtemp(join(tmpdir(), 'framino-skill-update-'));
+    let updated;
+    try {
+      await cp(candidate.folder, join(stagedSkill, candidate.name), { recursive: true });
+      updated = await addSkills(join(stagedSkill, candidate.name), { mine, origin: staged.origin });
+    } finally {
+      await rm(stagedSkill, { recursive: true, force: true }).catch(() => {});
+    }
+    const kept = updated.find((s) => s.name === current.name);
+    if (!kept) {
+      throw Object.assign(
+        new Error(`Update of ${current.uid} installed ${updated.map((s) => s.name).join(', ') || 'nothing'}, not ${current.name}`),
+        { code: 'update_mismatch' },
+      );
+    }
     const finalSha256 = computeSkillDigest(kept.folder);
     lock.skills[kept.uid] = {
       uid: kept.uid,
@@ -1009,6 +1096,7 @@ export function verifySkillVersion(target, {
   const skill = matches[0];
   /** @type {{ code: string, message: string }[]} */
   const issues = [];
+  if (skill.lockCorrupt) issues.push(skill.lockCorrupt);
   if (!existsSync(join(skill.folder, SKILL_FILE))) {
     issues.push({ code: 'missing_skill_file', message: `Missing ${SKILL_FILE} in ${skill.folder}` });
   }
@@ -1070,6 +1158,26 @@ export function verifySkillVersion(target, {
  * }} [options]
  */
 export function verifyAllInstalledSkills({ mine = mySkillsDir(), expectedVersions = {}, checkIntegrity = true } = {}) {
+  const lock = readSkillLock(mine);
+  if (lock.corrupt) {
+    return {
+      ok: false,
+      checked: 1,
+      results: [{
+        ok: false,
+        status: 'corrupt_lock',
+        target: null,
+        uid: null,
+        name: null,
+        source: 'mine',
+        version: null,
+        expectedVersion: null,
+        sha256: null,
+        lockedSha256: null,
+        issues: [lock.corrupt],
+      }],
+    };
+  }
   const installed = querySkills({ mine, source: 'mine', includeCore: false, includeBundled: false });
   const results = installed.map((skill) => verifySkillVersion(skill.uid, {
     mine,

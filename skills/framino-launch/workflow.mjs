@@ -17,7 +17,7 @@
  */
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { defaultRegistryAdapter, validateComponentParams } from './registry.mjs';
 import { classifyShot, planRoutes } from './router.mjs';
 import {
@@ -25,6 +25,7 @@ import {
   preparePaidPlan,
   recordPlanApprovalInManifest,
   recoverProject,
+  verifyPlanApproval,
 } from './ledger-bridge.mjs';
 import {
   MANIFEST_PATH,
@@ -286,14 +287,24 @@ export function ideaToBrief(ideaInput, options = {}) {
  * @param {number} totalDurationSec
  */
 function allocateDurations(weights, totalDurationSec) {
+  if (!weights.length) return [];
   const sum = weights.reduce((a, b) => a + b, 0);
-  const raw = weights.map((w) => Math.max(0.5, toMs((w / sum) * totalDurationSec)));
-  const current = toMs(raw.reduce((a, b) => a + b, 0));
-  const diff = toMs(totalDurationSec - current);
-  if (raw.length > 0 && raw[raw.length - 1] + diff >= 0.5) {
-    raw[raw.length - 1] = toMs(raw[raw.length - 1] + diff);
+  const targetMs = Math.round(totalDurationSec * 1000);
+  const floorMs = 500;
+  const raw = weights.map((w) => Math.max(floorMs, Math.round((w / sum) * targetMs)));
+  let drift = raw.reduce((a, b) => a + b, 0) - targetMs;
+  if (drift > 0) {
+    for (let i = raw.length - 1; i >= 0 && drift > 0; i--) {
+      const room = raw[i] - floorMs;
+      if (room <= 0) continue;
+      const take = Math.min(room, drift);
+      raw[i] -= take;
+      drift -= take;
+    }
+  } else if (drift < 0) {
+    raw[raw.length - 1] += -drift;
   }
-  return raw;
+  return raw.map((ms) => ms / 1000);
 }
 
 /**
@@ -722,6 +733,18 @@ export function selectComponentsAndParams(brief, storyboard, classification, {
         errors: validated.errors,
       });
     } else {
+      // A blocked route whose block is a parameter or registry error is a validation
+      // failure, not a paid shot waiting on approval. Leaving it out of parameterErrors
+      // let the workflow report ok and go on to assemble.
+      const routeErrors = route.validationErrors ?? [];
+      const paidPreview = route.reason === 'approval-required'
+        || route.reason === 'manifest-approval-required'
+        || route.reason === 'approval-budget-exceeded'
+        || route.reason === 'approval-plan-mismatch'
+        || route.reason === 'provider-confirmation-required';
+      if (routeErrors.length && !paidPreview) {
+        parameterErrors.push({ shot_id: route.shot_id, errors: routeErrors });
+      }
       selections.push({
         shot_id: route.shot_id,
         route: route.route,
@@ -729,7 +752,7 @@ export function selectComponentsAndParams(brief, storyboard, classification, {
         componentId: null,
         reason: route.reason,
         valid: route.route !== 'blocked',
-        errors: route.validationErrors ?? [],
+        errors: routeErrors,
       });
     }
   }
@@ -829,13 +852,17 @@ function buildInitialManifest(brief, storyboard, selection, { now = new Date().t
  * @param {string} root
  * @param {string} projectId
  */
+function shellQuote(value) {
+  return `'${String(value).split("'").join("'\\''")}'`;
+}
+
 export function studioAndExportPlan(root, projectId) {
   const folder = resolve(root);
   const expectedMp4 = join(folder, `${basename(folder)}.mp4`);
   return {
     stage: 'studio-and-export',
     studio: {
-      command: `openfilm open ${folder}`,
+      command: `openfilm open ${shellQuote(folder)}`,
       note: 'Open in native Framino Studio to preview, tweak motion/timing, or edit captions.',
     },
     inspect: {
@@ -847,7 +874,7 @@ export function studioAndExportPlan(root, projectId) {
       command: 'openfilm render',
       cwd: folder,
       expectedOutput: expectedMp4,
-      verifyCommand: `ffprobe -v error -show_format -show_streams ${expectedMp4}`,
+      verifyCommand: `ffprobe -v error -show_format -show_streams ${shellQuote(expectedMp4)}`,
       note: 'Render local MP4 with native OpenFilm renderer; verify streams with ffprobe.',
     },
     projectId,
@@ -969,6 +996,13 @@ export async function assembleWorkflowProject(targetDir, plan, {
     };
   }
 
+  if (approval) {
+    const approvalCheck = verifyPlanApproval(selection.routePlan, approval, null, { requireProviderConfirmation: false });
+    if (!approvalCheck.ok) {
+      throw new Error(`${approvalCheck.code}: ${approvalCheck.reason}`);
+    }
+  }
+
   if (!root) throw new Error('A new project directory is required when dryRun is false');
   // Refuse overwriting an existing project folder (EEXIST)
   await mkdir(root);
@@ -1022,16 +1056,35 @@ export async function assembleWorkflowProject(targetDir, plan, {
       const rawShot = shotInputById.get(route.shot_id);
       const existing = rawShot?.existingAsset;
       if (isRecord(existing) && typeof existing.path === 'string' && existing.path.trim()) {
-        const aid = route.asset_id ?? assetId('video', route.shot_id, 1);
-        const relPath = existing.path.replace(/^\/+/, '');
+        const kind = existing.kind === 'image' ? 'image' : 'video';
+        const aid = route.asset_id ?? assetId(kind, route.shot_id, 1);
+        const source = isAbsolute(existing.path) ? existing.path : resolve(existing.path);
+        const ext = extname(source).toLowerCase();
+        const relPath = `assets/${kind}/${route.shot_id}-reused${ext}`;
+        // The reused file is copied into the project and probed before it is called
+        // valid. A path that escapes the project, or a file that does not decode, never
+        // enters the manifest.
+        const landed = resolve(root, relPath);
+        if (relative(root, landed).startsWith('..') || isAbsolute(relative(root, landed))) {
+          throw new Error(`Reused asset for ${route.shot_id} would land outside the project: ${relPath}`);
+        }
+        await mkdir(dirname(landed), { recursive: true });
+        await copyFile(source, landed);
+        const checked = await validateAssetFile(relPath, { root, kind, duration: mShot.duration_sec });
+        if (checked.status !== 'valid') {
+          throw new Error(
+            `Reused ${kind} for ${route.shot_id} failed validation: ${checked.invalid_reason ?? 'unknown'}`,
+          );
+        }
         manifest.assets.push({
           asset_id: aid,
-          kind: existing.kind === 'image' ? 'image' : 'video',
+          kind,
           shot_id: route.shot_id,
+          take: 1,
           status: 'valid',
-          path: relPath,
+          path: checked.path ?? relPath,
           origin: existing.origin ?? 'local',
-          ...(isRecord(existing.media) ? { media: existing.media } : {}),
+          media: checked.media,
         });
         mShot.takes.push(aid);
         mShot.selected_take = aid;
@@ -1199,6 +1252,26 @@ export async function runAgentWorkflow(ideaInput, options = {}) {
     adapter,
   });
 
+  // Invalid parameters are the result, not an exception: the agent needs the errors to
+  // correct the spec, and nothing should be assembled from a shot the router rejected.
+  if (!selection.ok) {
+    return {
+      ok: false,
+      stagesCompleted: WORKFLOW_STAGES.slice(0, 7),
+      dryRun,
+      brief,
+      script,
+      storyboard: { ...storyboard, markdown: selection.storyboardMarkdown },
+      classification,
+      routePlan: selection.routePlan,
+      budgetEstimate: selection.budgetEstimate,
+      componentSelections: selection.selections,
+      parameterErrors: selection.parameterErrors,
+      project: null,
+      studioAndExport: null,
+    };
+  }
+
   const assemblyResult = await assembleWorkflowProject(targetDir, {
     brief,
     script,
@@ -1215,7 +1288,8 @@ export async function runAgentWorkflow(ideaInput, options = {}) {
 
   return {
     ok: selection.ok && assemblyResult.ok,
-    stagesCompleted: dryRun ? WORKFLOW_STAGES.slice(0, 8) : WORKFLOW_STAGES,
+    stagesCompleted: dryRun ? WORKFLOW_STAGES.slice(0, 8) : WORKFLOW_STAGES.slice(0, 9),
+    nextStages: dryRun ? WORKFLOW_STAGES.slice(8) : ['studio', 'export'],
     dryRun,
     brief,
     script,
@@ -1287,8 +1361,8 @@ export async function inspectProjectStatus(root) {
       launchPlan,
       needsRecovery: false,
       nextSteps: hasFilm
-        ? [`openfilm open ${folder}`, 'openfilm look', 'openfilm render']
-        : [`openfilm open ${folder}`],
+        ? [`openfilm open ${shellQuote(folder)}`, 'openfilm look', 'openfilm render']
+        : [`openfilm open ${shellQuote(folder)}`],
     };
   }
 
@@ -1333,7 +1407,7 @@ export async function inspectProjectStatus(root) {
 
   /** @type {string[]} */
   const nextSteps = [];
-  if (needsRecovery) nextSteps.push(`Recover ledger tasks: launch.mjs recover ${folder}`);
+  if (needsRecovery) nextSteps.push(`Recover ledger tasks: launch.mjs recover ${shellQuote(folder)}`);
   if (manifest.approval?.script?.state !== 'approved' && taskCounts.running === 0 && shotCounts.planned > 0) {
     nextSteps.push('Review production/script.md and approve script if paid generation is planned');
   }
@@ -1341,7 +1415,7 @@ export async function inspectProjectStatus(root) {
     nextSteps.push('Review production/storyboard.md and approve storyboard if paid generation is planned');
   }
   if (hasFilm && filmInfo.valid) {
-    nextSteps.push(`openfilm open ${folder}`);
+    nextSteps.push(`openfilm open ${shellQuote(folder)}`);
     nextSteps.push('openfilm look');
     nextSteps.push('openfilm render');
   }

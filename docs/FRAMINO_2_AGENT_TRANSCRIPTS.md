@@ -139,7 +139,7 @@ Preflight verification against an approved scratch manifest copy:
    node skills/framino-launch/launch.mjs prepare-paid <tmp>/mixed-proj <tmp>/route-plan.json \
      --approval <tmp>/approval-confirmed.json --provider fal --model seedance-2.0
    ```
-   Exited with code `0`: `ok: true`, `dryRun: true`, `budget.plannedSpendCents: 120`, `budget.remainingCents: 80`, `sh02.action: "dispatch"`, `request_key: "77cf09626d1fb89dd7b49b026d772f4cc02d9eef40f877c50c06c05842d41f1c"`, and `cliArgs` (`get video --via fal --model seedance-2.0 ... --out sh02-t1`) contained neither `--yes` nor `--force`.
+   Exited with code `0`: `ok: true`, `dryRun: true`, `budget.plannedSpendCents: 120`, `budget.remainingCents: 80`, `sh02.action: "dispatch"`, a sha256 request digest, and `cliArgs` (`get video --via fal --model seedance-2.0 ... --out sh02-t1`) contained neither `--yes` nor `--force`.
 
 ---
 
@@ -151,7 +151,7 @@ Preflight verification against an approved scratch manifest copy:
   1. Full production prompt via `codex exec --ephemeral --json -s workspace-write -C <repo> --add-dir <tmp> --add-dir ~/.openfilm -o <tmp>/codex-final.md - < <tmp>/prompt.txt`
   2. Minimal connectivity smoke test via `echo 'Reply with the single word READY and do not run any tools.' | codex exec --ignore-user-config --ephemeral --json -s read-only -`
 - **Observed failure:** Both invocations emitted `thread.started` and `turn.started`, then timed out waiting for the upstream model API (`ERROR codex_models_manager::manager: failed to refresh available models: request timed out`).
-- **Status:** **Not verified in this shell.** No synthetic Codex transcript was written. Re-run the command below in an environment where Codex's upstream endpoint is reachable and append the captured `codex-events.jsonl` / `codex-final.md` results here:
+- **Status:** **Not verified in this shell.** No synthetic Codex transcript was written. Re-run the command below in an environment where Codex's upstream endpoint is reachable. Keep the raw `codex-events.jsonl` and `codex-final.md` captures local. Before appending any excerpt, redact API keys, bearer tokens, signed URLs, Studio session URLs, and local paths (`openfilm look` prints all three).
 
 ```sh
 CODEX_OUT=$(mktemp -d /tmp/framino-codex-transcript-XXXXXX)

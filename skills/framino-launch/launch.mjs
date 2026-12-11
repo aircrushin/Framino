@@ -34,7 +34,7 @@ import {
   verifySkillVersion,
 } from './registry.mjs';
 import { planRoutes } from './router.mjs';
-import { preparePaidPlan, recoverProject } from './ledger-bridge.mjs';
+import { currentSessionId, preparePaidPlan, recoverProject } from './ledger-bridge.mjs';
 import { inspectProjectStatus, runAgentWorkflow } from './workflow.mjs';
 import { filmHtml, readFilmFile, assertStable } from '../../packages/framino-production/src/film.mjs';
 import { readManifest } from '../../packages/framino-production/src/manifest.mjs';
@@ -54,7 +54,7 @@ const USAGE = [
   '  launch.mjs skills search <query> [--source S] [--project DIR] [--mine DIR] [--include-components] [--category C] [--ratio R]',
   '  launch.mjs skills install <folder|url> [--version RANGE] [--dry-run] [--mine DIR]',
   '  launch.mjs skills update <uid|name> [--from SRC] [--version RANGE] [--allow-downgrade] [--dry-run] [--mine DIR]',
-  '  launch.mjs skills verify [uid|name] [--version RANGE] [--no-integrity] [--mine DIR]',
+  '  launch.mjs skills verify [uid|name] [--no-integrity] [--mine DIR]   --version RANGE requires a uid or name',
   '',
   'Workflow, Routing, Budget & Local Project Generation:',
   '  launch.mjs create <new-folder> [--product NAME] [--ratio 16:9|9:16] [--screenshot FILE] [--accent HEX] [--dry-run] [--full-manifest]',
@@ -66,7 +66,7 @@ const USAGE = [
   'Project Status, Recovery & Paid Preflight:',
   '  launch.mjs status <project-dir>                                Inspect manifest, edits, assets, and ledger state',
   '  launch.mjs recover <project-dir> [--dry-run]                   Recover crashed running tasks and abandoned clips',
-  '  launch.mjs prepare-paid <project-dir> <route-plan.json> [--approval FILE] [--provider ID] [--model ID] [--resolution 1080p]',
+  '  launch.mjs prepare-paid <project-dir> <route-plan.json> [--approval FILE] [--confirm-spend] [--provider ID] [--model ID] [--resolution 1080p]',
   '',
   'Compatibility:',
   '  Run `openfilm open <folder>`, `openfilm look`, `openfilm render`, and `openfilm get` as before.',
@@ -81,9 +81,12 @@ async function readJsonFile(filePath) {
 /** Parse an optional non-negative integer flag. @param {string | undefined} raw @param {string} flag */
 function parseNonNegativeInt(raw, flag) {
   if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || raw.trim() === '' || !/^\d+$/.test(raw.trim())) {
+    throw new TypeError(`${flag} must be a non-negative integer, got: ${JSON.stringify(raw)}`);
+  }
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
-    throw new TypeError(`${flag} must be a non-negative integer, got: ${raw}`);
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new TypeError(`${flag} must be a non-negative integer, got: ${JSON.stringify(raw)}`);
   }
   return n;
 }
@@ -273,10 +276,14 @@ export async function main(args) {
       provider: { type: 'string' },
       model: { type: 'string' },
       resolution: { type: 'string' },
+      'confirm-spend': { type: 'boolean' },
     },
   });
 
   if (values.help) return USAGE;
+  if (values.mine !== undefined && (typeof values.mine !== 'string' || values.mine.trim() === '')) {
+    throw new TypeError('--mine needs a directory; omit the option to use the default personal library');
+  }
 
   /* ── Preserved foundation commands ─────────────────────────────────────── */
   if (command === 'list' && !rest.length) return registry;
@@ -301,7 +308,7 @@ export async function main(args) {
     const overrides = values.overrides ? await readJsonFile(values.overrides) : null;
     const approval = values.approval ? await readJsonFile(values.approval) : null;
     const manifest = values.manifest ? await readJsonFile(values.manifest) : null;
-    const budgetCents = values['budget-cents'] === undefined ? 0 : Number(values['budget-cents']);
+    const budgetCents = parseNonNegativeInt(values['budget-cents'], '--budget-cents') ?? 0;
     // A CLI dry-run never grants spending approval unless a valid plan-bound approval file is explicitly verified.
     return planRoutes(shots, {
       budgetCents,
@@ -420,6 +427,9 @@ export async function main(args) {
     }
     if (sub === 'verify') {
       if (subArgs.length === 0) {
+        if (values.version !== undefined) {
+          throw new Error('--version applies to one skill; pass its uid or name. Usage: launch.mjs skills verify <uid|name> --version RANGE');
+        }
         return verifyAllInstalledSkills({
           ...(values.mine ? { mine: values.mine } : {}),
           checkIntegrity: !values['no-integrity'],
@@ -549,7 +559,12 @@ export async function main(args) {
   if (command === 'prepare-paid' && positionals.length === 2) {
     const projectDir = resolve(positionals[0]);
     const routePlan = await readJsonFile(positionals[1]);
-    const approval = values.approval ? await readJsonFile(values.approval) : null;
+    const savedApproval = values.approval ? await readJsonFile(values.approval) : null;
+    // A saved approval never confirms a spend. --confirm-spend binds the confirmation to
+    // this process, so the same approval file is inert in the next session.
+    const approval = savedApproval && values['confirm-spend']
+      ? { ...savedApproval, providerConfirmation: true, sessionId: currentSessionId() }
+      : savedApproval;
     // Ensure manifest exists and validates before preparing paid actions
     await readManifest(projectDir);
     return preparePaidPlan(projectDir, routePlan, {

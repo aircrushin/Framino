@@ -70,7 +70,7 @@ node skills/framino-launch/launch.mjs workflow "Create a 30s 16:9 launch video f
 Or use the fast 6-shot preview template command (preserved from Launch Kit v0.1):
 
 ```sh
-node skills/framino-launch/launch.mjs create ./acme-flow-launch --product "Acme Flow" --ratio 16:9 --full-manifest
+node skills/framino-launch/launch.mjs create ./acme-flow-launch --product "Acme Flow" --ratio 16:9
 ```
 
 ### Step 4: Inspect Status, Open in Studio, Look, Render, and Verify
@@ -90,13 +90,26 @@ Do not claim Studio preview or rendering succeeded until the commands complete a
 
 When a project includes shots that genuinely require generative video:
 
-1. **Estimate budget and inspect routing (dry-run, zero spend):**
+1. **Estimate budget and save the same route plan (dry-run, zero spend).** Pass the same flags to both commands. `budget` does not write a file; redirect `plan` yourself:
    ```sh
-   node skills/framino-launch/launch.mjs budget ./shots.json --budget-cents 250 --auto-motion
-   node skills/framino-launch/launch.mjs plan ./shots.json --budget-cents 250 --overrides ./overrides.json
+   node skills/framino-launch/launch.mjs budget ./shots.json --budget-cents 250 --auto-motion --overrides ./overrides.json
+   node skills/framino-launch/launch.mjs plan ./shots.json --budget-cents 250 --auto-motion --overrides ./overrides.json > ./route-plan.json
    ```
    Each shot reports `route` (`reuse` | `motion` | `ai-video` | `blocked`), `reason`, `explanation`, `estimatedCents`, `budgetUsedCents`, `budgetRemainingCents`, and `budgetSharePct`, along with a deterministic SHA-256 `planHash`.
-2. **Stop for user approval:** Present the exact `planHash`, per-shot cost breakdown, total `reservedCents`, and budget cap. Also ensure `production/script.md` and `production/storyboard.md` are approved in `production/manifest.json`.
+2. **Stop for user approval.** Present the exact `planHash`, per-shot cost breakdown, total `reservedCents`, and budget cap. Also ensure `production/script.md` and `production/storyboard.md` are approved in `production/manifest.json`. Write `./approval.json` only after the person confirms that plan. It is not created by `plan`:
+   ```json
+   {
+     "state": "approved",
+     "planHash": "<planHash from route-plan.json>",
+     "budgetCents": 250,
+     "reservedCents": 120,
+     "maxBudgetCents": 250,
+     "providerConfirmation": true,
+     "approvedBy": "user",
+     "approvedAt": "2026-12-11T00:00:00Z"
+   }
+   ```
+   Do not put `sessionId` in the file. `--confirm-spend` binds the confirmation to the process that is about to preflight; a saved file does not carry it.
 3. **Recover before every paid run:**
    ```sh
    node skills/framino-launch/launch.mjs recover ./my-project --dry-run
@@ -105,9 +118,9 @@ When a project includes shots that genuinely require generative video:
 4. **Preflight paid calls without bypassing guards:**
    ```sh
    node skills/framino-launch/launch.mjs prepare-paid ./my-project ./route-plan.json \
-     --approval ./approval.json --provider <connected-provider> --model <model>
+     --approval ./approval.json --confirm-spend --provider <connected-provider> --model <model>
    ```
-   Follow `skills/framino-production/SKILL.md` to record `beginCall` -> run `openfilm get video` (with user confirmation) -> `succeedCall` / `failCall` -> `record()` -> `assemble()`.
+   A `dispatch` action carries the exact `request`, `provider`, `model`, `take`, and `cliArgs` the approved plan authorized. Run those arguments and nothing else: rebuilding the request from the current manifest or from provider settings would spend money on a request the approval never covered. Confirm the spend in this session (`--confirm-spend`); a saved approval does not carry over. Then follow `skills/framino-production/SKILL.md` for `beginCall` -> `openfilm get video` -> `succeedCall` / `failCall` -> `record()` -> `assemble()`, using the dispatch action's request verbatim.
 
 ## CLI Quick Reference
 

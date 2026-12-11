@@ -23,7 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -44,11 +44,13 @@ import {
   validateComponentParams,
   verifyAllInstalledSkills,
   verifySkillVersion,
+  readSkillLock,
 } from '../../../skills/framino-launch/registry.mjs';
 import { classifyShot, computePlanHash, planRoutes } from '../../../skills/framino-launch/router.mjs';
 import {
   buildOpenfilmGetVideoArgs,
   createPlanApproval,
+  currentSessionId,
   executePaidShot,
   preparePaidPlan,
   recordPlanApprovalInManifest,
@@ -70,6 +72,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const LAUNCH_BIN = join(REPO_ROOT, 'skills', 'framino-launch', 'launch.mjs');
 const NOW = '2026-12-10T12:00:00Z';
+const SESSION = 'test-session';
+process.env.FRAMINO_SESSION_ID = SESSION;
+
+/** Attach this test session's spend confirmation to an approval record. */
+const confirmed = (/** @type {Record<string, any>} */ approval) => (
+  { ...approval, providerConfirmation: true, sessionId: currentSessionId() }
+);
 
 /** Create a real 2-second test MP4 clip with ffmpeg (origin: agent-code). */
 async function makeTestClip(destPath, durationSec = 2) {
@@ -180,6 +189,8 @@ test('semver parser, comparator, and range matcher handle exact, caret, tilde, a
   assert.equal(satisfiesVersion('1.5.0', '>=1.2.0 <2.0.0'), true);
   assert.equal(satisfiesVersion('1.1.9', '>=1.2.0'), false);
   assert.equal(satisfiesVersion('0.1.0', '*'), true);
+  assert.equal(parseSemver('9007199254740993.0.0'), null);
+  assert.equal(satisfiesVersion('9007199254740992.0.0', '9007199254740993.0.0'), false);
 });
 
 test('registry lists, searches, validates component params, and supports custom component adapters', () => {
@@ -316,6 +327,31 @@ test('skills registry supports query, search, dry-run install, versioned install
     assert.equal(tamperedCheck.ok, false);
     assert.equal(tamperedCheck.results[0].status, 'integrity_mismatch');
     assert.notEqual(computeSkillDigest(installedFolder), downgraded.sha256);
+
+    // A lock that cannot be parsed is corrupt, never empty: install and update refuse
+    // to overwrite it, and verification reports it.
+    const lockFile = join(mine, '.framino-skills-lock.json');
+    const lockText = await readFile(lockFile, 'utf8');
+    await writeFile(lockFile, '{ this is not json', 'utf8');
+    const corrupt = readSkillLock(mine);
+    assert.equal(corrupt.corrupt?.code, 'corrupt_lock');
+    assert.deepEqual(corrupt.skills, {});
+    await assert.rejects(() => installSkill(srcV1, { mine, now: NOW }), (/** @type {any} */ err) => err.code === 'corrupt_lock');
+    await assert.rejects(() => updateSkill(uid, { mine, from: srcV2 }), (/** @type {any} */ err) => err.code === 'corrupt_lock');
+    const reported = verifySkillVersion(uid, { mine });
+    assert.equal(reported.ok, false);
+    assert.equal(reported.issues.some((issue) => issue.code === 'corrupt_lock'), true);
+    await writeFile(lockFile, lockText, 'utf8');
+
+    // Updating from a folder that also holds a second skill must not install that one.
+    const bundle = join(work, 'bundle');
+    await makeTestSkill(join(bundle, 'launch-extra'), { name: 'launch-extra', version: '1.4.0', description: 'Bundled update' });
+    await makeTestSkill(join(bundle, 'sneaky-extra'), { name: 'sneaky-extra', version: '9.9.9', description: 'Should not be installed' });
+    const fromBundle = await updateSkill(uid, { mine, from: bundle, allowDowngrade: true, now: NOW });
+    assert.equal(fromBundle.status, 'updated');
+    assert.equal(fromBundle.toVersion, '1.4.0');
+    const afterBundle = querySkills({ mine, source: 'mine', includeCore: false, includeBundled: false });
+    assert.equal(afterBundle.some((s) => s.name === 'sneaky-extra'), false);
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -367,7 +403,7 @@ test('scene router classifies shots, auto-selects motion, validates strict param
   assert.equal(computePlanHash({ a: 1, b: 2 }), computePlanHash({ b: 2, a: 1 }));
 
   // Plan-bound approval unlocks sh03 ONLY for the exact matching planHash
-  const approval = createPlanApproval(plan, { maxBudgetCents: 150, providerConfirmation: true, approvedBy: 'founder', approvedAt: NOW });
+  const approval = createPlanApproval(plan, { maxBudgetCents: 150, providerConfirmation: true, sessionId: SESSION, approvedBy: 'founder', approvedAt: NOW });
   const approvedPlan = planRoutes(shots, { budgetCents: 150, autoSelectMotion: true, strictMotionParams: true, approval });
   assert.equal(approvedPlan.routes.find((r) => r.shot_id === 'sh03')?.route, 'ai-video');
 
@@ -415,13 +451,13 @@ test('ledger bridge enforces plan-bound approval, provider confirmation, crash r
       ...plan,
       routes: plan.routes.map((r) => (r.shot_id === 'sh02' ? { ...r, estimatedCents: 180 } : r)),
     };
-    const validForTamperCheck = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedBy: 'founder', approvedAt: NOW });
+    const validForTamperCheck = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedBy: 'founder', approvedAt: NOW });
     assert.equal(verifyPlanApproval(tamperedPlan, validForTamperCheck, initialManifest).code, 'approval-plan-mismatch');
     const tamperedBoth = { ...tamperedPlan, reservedCents: 180 };
     assert.equal(verifyPlanApproval(tamperedBoth, validForTamperCheck, initialManifest).code, 'approval-plan-mismatch');
 
     // Valid approval with providerConfirmation passes verification and records cleanly into manifest
-    const validApproval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedBy: 'founder', approvedAt: NOW });
+    const validApproval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedBy: 'founder', approvedAt: NOW });
     const approvedPlan = planRoutes(shots, { budgetCents: 200, approval: validApproval });
     await recordPlanApprovalInManifest(root, approvedPlan, validApproval, { now: NOW });
     const afterRecord = await readManifest(root);
@@ -573,11 +609,254 @@ test('ledger bridge refuses execution when manifest script/storyboard approval i
     const updated = await readManifest(root);
     const shots = [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 100, duration_sec: 2 }];
     const plan = planRoutes(shots, { budgetCents: 200 });
-    const approval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedAt: NOW });
+    const approval = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedAt: NOW });
     const check = verifyPlanApproval(plan, approval, updated, { requireProviderConfirmation: true });
     assert.equal(check.ok, false);
     assert.equal(check.code, 'manifest-approval-required');
     assert.equal(m.project_id, 'mixed-demo');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a saved approval does not confirm a spend, and an edited plan fails its own hash', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'framino-approval-test-'));
+  try {
+    const manifest = await makeApprovedPaidProject(root);
+    const shots = [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 }];
+    const plan = planRoutes(shots, { budgetCents: 200 });
+    const saved = createPlanApproval(plan, { maxBudgetCents: 200, providerConfirmation: true, approvedAt: NOW });
+
+    // The confirmation was given in some earlier session; this one has not confirmed it.
+    const stale = verifyPlanApproval(plan, saved, manifest);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.code, 'provider-confirmation-required');
+
+    // Confirming it here binds the record to this session, and only this session.
+    const live = confirmed(saved);
+    assert.equal(verifyPlanApproval(plan, live, manifest).ok, true);
+    const previous = process.env.FRAMINO_SESSION_ID;
+    process.env.FRAMINO_SESSION_ID = 'some-other-session';
+    try {
+      assert.equal(verifyPlanApproval(plan, live, manifest).code, 'provider-confirmation-required');
+    } finally {
+      process.env.FRAMINO_SESSION_ID = previous;
+    }
+
+    // Same price, different shot: the hash string still matches but the contents do not.
+    const swapped = {
+      ...plan,
+      routes: plan.routes.map((r) => (r.shot_id === 'sh02' ? { ...r, shot_id: 'sh01' } : r)),
+    };
+    assert.equal(verifyPlanApproval(swapped, live, manifest).code, 'approval-plan-mismatch');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('paid preflight rejects fractional durations and counts generation the current plan reuses', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'framino-duration-test-'));
+  try {
+    await makeApprovedPaidProject(root, { maxGeneratedSeconds: 6 });
+    const fractional = planRoutes(
+      [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 1.6 }],
+      { budgetCents: 200 },
+    );
+    const approval = confirmed(createPlanApproval(fractional, { maxBudgetCents: 200, approvedAt: NOW }));
+    const blocked = await preparePaidPlan(root, fractional, { approval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(blocked.actions.find((a) => a.shot_id === 'sh02')?.reason, 'unsupported-duration');
+    assert.throws(
+      () => buildOpenfilmGetVideoArgs({ shot_id: 'sh02', take: 1, provider: 'fal', model: 'seedance-2.0', request: { prompt: 'steam', duration: 1.6, aspect_ratio: '16:9' } }),
+      /whole number of seconds/,
+    );
+
+    // A 4s shot already succeeded. A new plan reuses that clip and adds another 4s shot.
+    await beginCall(root, {
+      shot: 'sh02', take: 1, provider: 'fal', model: 'seedance-2.0',
+      request: { prompt: 'steam', duration: 4, aspect_ratio: '16:9', resolution: '1080p' },
+    }, { now: NOW });
+    await updateManifest(root, (draft) => {
+      draft.reservations = { 't1-sh02': { shot_id: 'sh02', take: 1, cents: 120, request_key: 'k' } };
+    }, { now: NOW });
+    await succeedCall(root, { shot: 'sh02', take: 1, receipt: { src: videoPath('sh02', 1), dur: 4, hasAudio: false } }, { now: NOW });
+
+    const reused = planRoutes([
+      { shot_id: 'sh02', existingAsset: { asset_id: 'video-sh02-t1', kind: 'video', status: 'valid' } },
+      { shot_id: 'sh01', requiresGenerative: true, estimatedCents: 100, duration_sec: 4 },
+    ], { budgetCents: 500 });
+    const again = confirmed(createPlanApproval(reused, { maxBudgetCents: 500, approvedAt: NOW }));
+    const second = await preparePaidPlan(root, reused, { approval: again, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(second.actions.find((a) => a.shot_id === 'sh01')?.reason, 'max-generated-seconds-exceeded');
+    assert.equal(second.budget.alreadyCommittedCents, 120);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a receipt for another take is refused, and an asset that fails registration is not selected', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'framino-receipt-test-'));
+  try {
+    await makeApprovedPaidProject(root);
+    const shots = [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 }];
+    const plan = planRoutes(shots, { budgetCents: 200 });
+    const approval = confirmed(createPlanApproval(plan, { maxBudgetCents: 200, approvedAt: NOW }));
+    const approvedPlan = planRoutes(shots, { budgetCents: 200, approval });
+
+    await makeTestClip(join(root, videoPath('sh02', 1)), 2);
+    await makeTestClip(join(root, videoPath('sh02', 9)), 2);
+    const wrong = await executePaidShot(root, {
+      plan: approvedPlan, approval, shot_id: 'sh02', provider: 'fal', model: 'seedance-2.0', now: NOW,
+      executor: async () => ({ ok: true, origin: 'agent-code', receipt: { src: videoPath('sh02', 9), dur: 2, hasAudio: false } }),
+    });
+    assert.equal(wrong.ok, false);
+    assert.equal(wrong.error.code, 'asset_invalid');
+    const afterWrong = await readManifest(root);
+    assert.equal(afterWrong.tasks.find((/** @type {any} */ t) => t.task_id === 't1-sh02')?.state, 'failed');
+
+    // The first take failed, so the retry is take 2. It lands, then vanishes before record().
+    const vanished = await executePaidShot(root, {
+      plan: approvedPlan, approval, shot_id: 'sh02', provider: 'fal', model: 'seedance-2.0', now: NOW,
+      executor: async ({ expectedPath }) => {
+        await makeTestClip(join(root, expectedPath), 2);
+        return { ok: true, origin: 'agent-code', receipt: { src: expectedPath, dur: 2, hasAudio: false } };
+      },
+      record: async (project, asset, opts) => {
+        await unlink(join(project, asset.path));
+        const { record } = await import('../src/assets.mjs');
+        return record(project, asset, opts);
+      },
+    });
+    assert.equal(vanished.ok, false);
+    assert.equal(vanished.status, 'unregistered');
+    // A failed registration must not be reported as a free shot: the provider call happened.
+    assert.notEqual(vanished.chargedCents, 0);
+    assert.equal(vanished.estimatedCents, 120);
+    const afterVanished = await readManifest(root);
+    const shot = afterVanished.shots.find((/** @type {any} */ s) => s.shot_id === 'sh02');
+    assert.equal(shot.selected_take, null);
+    assert.equal(afterVanished.tasks.find((/** @type {any} */ t) => t.task_id === 't2-sh02')?.state, 'succeeded');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('two overlapping begins for the same take dispatch exactly one provider call', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'framino-race-test-'));
+  try {
+    await makeApprovedPaidProject(root);
+    const shots = [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 }];
+    const plan = planRoutes(shots, { budgetCents: 200 });
+    const approval = confirmed(createPlanApproval(plan, { maxBudgetCents: 200, approvedAt: NOW }));
+    const approvedPlan = planRoutes(shots, { budgetCents: 200, approval });
+
+    let calls = 0;
+    const run = () => executePaidShot(root, {
+      plan: approvedPlan, approval, shot_id: 'sh02', provider: 'fal', model: 'seedance-2.0', now: NOW, recordAsset: false,
+      executor: async ({ expectedPath }) => {
+        calls += 1;
+        await makeTestClip(join(root, expectedPath), 2);
+        return { ok: true, origin: 'agent-code', receipt: { dur: 2, hasAudio: false } };
+      },
+    });
+    const [first, second] = await Promise.allSettled([run(), run()]);
+    const fulfilled = [first, second].filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    // One call reaches the provider. The other either fails at beginCall or finds the
+    // take already settled and skips it; neither charges a second time.
+    assert.equal(calls, 1);
+    assert.equal(fulfilled.filter((r) => r.status === 'succeeded').length, 1);
+    assert.equal(fulfilled.every((r) => r.chargedCents === 0 || r.status === 'succeeded'), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('recovery registers a clip that succeeded without ever being recorded, and keeps an existing selection', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'framino-reregister-test-'));
+  try {
+    await makeApprovedPaidProject(root);
+    await makeTestClip(join(root, videoPath('sh02', 1)), 2);
+    await beginCall(root, {
+      shot: 'sh02', take: 1, provider: 'fal', model: 'seedance-2.0',
+      request: { prompt: 'steam', duration: 2, aspect_ratio: '16:9', resolution: '1080p' },
+    }, { now: NOW });
+    await succeedCall(root, { shot: 'sh02', take: 1, receipt: { src: videoPath('sh02', 1), dur: 2, hasAudio: false } }, { now: NOW });
+
+    const recovered = await recoverProject(root, { recoveredOrigin: 'agent-code', now: NOW });
+    assert.deepEqual(recovered.recordedAssets, ['video-sh02-t1']);
+    const manifest = await readManifest(root);
+    const shot = manifest.shots.find((/** @type {any} */ s) => s.shot_id === 'sh02');
+    assert.equal(shot.selected_take, 'video-sh02-t1');
+    assert.equal(manifest.assets.find((/** @type {any} */ a) => a.asset_id === 'video-sh02-t1')?.status, 'valid');
+
+    // A second recovery must not replace the selection the person already has.
+    const again = await recoverProject(root, { recoveredOrigin: 'agent-code', now: NOW });
+    assert.deepEqual(again.recordedAssets, []);
+    const after = await readManifest(root);
+    assert.equal(after.shots.find((/** @type {any} */ s) => s.shot_id === 'sh02')?.selected_take, 'video-sh02-t1');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('named reuse, exact beat totals, a raised approval cap, and a malformed plan', async () => {
+  const named = planRoutes([{
+    shot_id: 'sh01',
+    asset: { asset_id: 'video-a', kind: 'video', status: 'valid' },
+    existingAsset: { asset_id: 'video-b', kind: 'video', status: 'valid' },
+    override: { route: 'reuse', asset_id: 'video-b' },
+  }], { budgetCents: 0 });
+  assert.equal(named.routes[0].reason, 'manual-reuse-override');
+  assert.equal(named.routes[0].asset_id, 'video-b');
+
+  const zero = planRoutes([{ shot_id: 'sh01', componentId: 'title-reveal', duration_sec: 0 }], { budgetCents: 0 });
+  assert.equal(zero.routes[0].reason, 'invalid-motion-params');
+
+  const oddVersion = validateComponentParams({ id: 'title-reveal', version: { toString: null } });
+  assert.equal(oddVersion.errors.some((e) => e.code === 'invalid_version_constraint'), true);
+
+  const counted = createRegistryAdapter({
+    components: [{
+      id: 'counter', category: 'data', duration: 2, description: 'Count', version: '1.0.0',
+      engine: 'motion', editable: true, aspectRatios: ['16:9'], access: 'free',
+      props: { count: 1, title: 'n' },
+    }],
+    normalizeScene: (s) => ({ ...s, version: '1.0.0', props: { count: 1, title: 'n', ...s.props } }),
+  });
+  assert.equal(validateComponentParams({ id: 'counter', props: { count: 3 } }, { adapter: counted }).ok, true);
+
+  const short = await runAgentWorkflow('A 3 second spot', {
+    dryRun: true, product: 'Acme', durationSec: 3, aspectRatio: '16:9', now: NOW,
+  });
+  assert.equal(short.script.totalDurationSec, 3);
+
+  const shots = [{ shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2, generation_prompt: 'steam' }];
+  const bare = planRoutes(shots, { budgetCents: 200 });
+  const blocked = planRoutes(shots, {
+    budgetCents: 200,
+    approval: { state: 'approved', planHash: bare.planHash, maxBudgetCents: 100 },
+  });
+  assert.equal(blocked.routes[0].reason, 'approval-budget-exceeded');
+  const raised = confirmed(createPlanApproval(blocked, { maxBudgetCents: 120, approvedAt: NOW }));
+  assert.equal(verifyPlanApproval(blocked, raised, null).ok, true);
+
+  const malformed = await preparePaidPlan('not-a-project', { routes: [null] }, { dryRun: true });
+  assert.equal(malformed.ok, false);
+  assert.equal(malformed.approvalCheck.code, 'invalid_plan');
+  assert.deepEqual(malformed.actions, []);
+
+  const root = await mkdtemp(join(tmpdir(), 'framino-drift-test-'));
+  try {
+    await makeApprovedPaidProject(root);
+    const drifted = planRoutes(shots, { budgetCents: 200 });
+    const approval = confirmed(createPlanApproval(drifted, { maxBudgetCents: 200, approvedAt: NOW }));
+    const approved = planRoutes(shots, { budgetCents: 200, approval });
+    await assert.rejects(
+      () => executePaidShot(root, {
+        plan: approved, approval, shot_id: 'sh02', provider: 'fal', model: 'seedance-2.0', now: NOW,
+        executor: async () => ({ ok: true }),
+      }),
+      /differs from the approved route/,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -625,7 +904,9 @@ test('11-stage Agent workflow supports dry-run, 16:9 and 9:16 local assembly wit
     });
     assert.equal(built.ok, true);
     assert.equal(built.dryRun, false);
-    assert.equal(built.stagesCompleted.length, 11);
+    assert.equal(built.stagesCompleted.length, 9);
+    assert.deepEqual(built.nextStages, ['studio', 'export']);
+    assert.equal(built.script.totalDurationSec, 30);
     assert.equal(existsSync(join(out169, 'film.html')), true);
     assert.equal(existsSync(join(out169, 'assets', 'product.png')), true);
     assert.equal(existsSync(join(out169, 'production', 'manifest.json')), true);
@@ -684,6 +965,56 @@ test('11-stage Agent workflow supports dry-run, 16:9 and 9:16 local assembly wit
     assert.equal(builtVertical.ok, true);
     const verticalFilm = await readFilmAt(out916);
     assert.deepEqual(verticalFilm.value.stage, { w: 1080, h: 1920 });
+
+    // A motion shot whose parameters fail routing is a workflow failure, not an ok plan.
+    const unsafe = await runAgentWorkflow('Create a 30s launch video for PulseGrid', {
+      dryRun: true,
+      product: 'PulseGrid',
+      customBeats: [
+        { title: 'Opening', componentId: 'cta-card', duration_sec: 5, props: { background: 'url(evil)' } },
+      ],
+      now: NOW,
+    });
+    assert.equal(unsafe.ok, false);
+    assert.equal(unsafe.parameterErrors.length, 1);
+    assert.equal(unsafe.parameterErrors[0].shot_id, 'sh01');
+
+    // A reused file is copied into the project and validated before it is called valid.
+    const reusedClip = join(work, 'library', 'intro.mp4');
+    await makeTestClip(reusedClip, 2);
+    const reusedOut = join(work, 'reused-film');
+    const reused = await runAgentWorkflow('Create a 30s launch video for PulseGrid', {
+      targetDir: reusedOut,
+      dryRun: false,
+      product: 'PulseGrid',
+      customBeats: [
+        { title: 'Opening', duration_sec: 2, existingAsset: { asset_id: 'video-sh01-t1', kind: 'video', status: 'valid', path: reusedClip, origin: 'local' } },
+      ],
+      now: NOW,
+    });
+    assert.equal(reused.ok, true);
+    const reusedManifest = await readManifest(reusedOut);
+    const reusedAsset = reusedManifest.assets.find((/** @type {any} */ a) => a.shot_id === 'sh01');
+    assert.equal(reusedAsset.status, 'valid');
+    assert.equal(reusedAsset.path.startsWith('assets/video/'), true);
+    assert.equal(existsSync(join(reusedOut, reusedAsset.path)), true);
+    assert.equal(existsSync(reusedClip), true);
+
+    // A reused file that does not decode never enters the manifest.
+    const garbage = join(work, 'library', 'garbage.mp4');
+    await writeFile(garbage, 'not a video', 'utf8');
+    await assert.rejects(
+      () => runAgentWorkflow('Create a 30s launch video for PulseGrid', {
+        targetDir: join(work, 'garbage-film'),
+        dryRun: false,
+        product: 'PulseGrid',
+        customBeats: [
+          { title: 'Opening', duration_sec: 2, existingAsset: { asset_id: 'video-sh01-t1', kind: 'video', status: 'valid', path: garbage, origin: 'local' } },
+        ],
+        now: NOW,
+      }),
+      /failed validation/,
+    );
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -784,7 +1115,7 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
       { shot_id: 'sh01', componentId: 'title-reveal', duration_sec: 5 },
       { shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 },
     ], { budgetCents: 200 });
-    const approval = createPlanApproval(paidPlan, { maxBudgetCents: 200, providerConfirmation: true, approvedAt: NOW });
+    const approval = createPlanApproval(paidPlan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedAt: NOW });
     const approvedPlan = planRoutes([
       { shot_id: 'sh01', componentId: 'title-reveal', duration_sec: 5 },
       { shot_id: 'sh02', requiresGenerative: true, estimatedCents: 120, duration_sec: 2 },
@@ -799,13 +1130,13 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
     const recCli = await runCli(['recover', paidProj, '--dry-run']);
     assert.equal(recCli.ok, true);
     // CLI prepare-paid unlocks a dry-run route-plan.json once a matching approval.json is supplied
-    const prepDryCli = await runCli(['prepare-paid', paidProj, dryPlanPath, '--approval', approvalPath, '--provider', 'fal', '--model', 'seedance-2.0']);
+    const prepDryCli = await runCli(['prepare-paid', paidProj, dryPlanPath, '--approval', approvalPath, '--confirm-spend', '--provider', 'fal', '--model', 'seedance-2.0']);
     assert.equal(prepDryCli.ok, true);
     assert.equal(prepDryCli.dryRun, true);
     assert.equal(prepDryCli.actions.find((/** @type {any} */ a) => a.shot_id === 'sh02')?.action, 'dispatch');
     assert.equal(prepDryCli.budget.plannedSpendCents, 120);
 
-    const prepCli = await runCli(['prepare-paid', paidProj, planPath, '--approval', approvalPath, '--provider', 'fal', '--model', 'seedance-2.0']);
+    const prepCli = await runCli(['prepare-paid', paidProj, planPath, '--approval', approvalPath, '--confirm-spend', '--provider', 'fal', '--model', 'seedance-2.0']);
     assert.equal(prepCli.ok, true);
     assert.equal(prepCli.dryRun, true);
     assert.equal(prepCli.actions.find((/** @type {any} */ a) => a.shot_id === 'sh02')?.action, 'dispatch');

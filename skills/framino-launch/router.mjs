@@ -222,15 +222,17 @@ function isValidVisualAsset(/** @type {any} */ asset) {
  * @param {string | null} requestedAssetId
  */
 function resolveReusableAsset(shot, manifest, requestedAssetId = null) {
-  const inlineAsset = isValidVisualAsset(shot.asset)
-    ? shot.asset
-    : (isValidVisualAsset(shot.existingAsset) ? shot.existingAsset : null);
+  // `asset` wins for an unnamed reuse. A named override looks at both inline assets
+  // before the manifest, so requesting the id on `existingAsset` still finds it when
+  // `asset` holds a different valid clip.
+  const inlineAssets = [shot.asset, shot.existingAsset].filter((/** @type {any} */ asset) => isValidVisualAsset(asset));
   if (requestedAssetId) {
-    if (inlineAsset?.asset_id === requestedAssetId) return inlineAsset;
+    const named = inlineAssets.find((/** @type {any} */ asset) => asset.asset_id === requestedAssetId);
+    if (named) return named;
     const fromManifest = (manifest?.assets ?? []).find((/** @type {any} */ a) => a.asset_id === requestedAssetId);
     return isValidVisualAsset(fromManifest) ? fromManifest : null;
   }
-  if (inlineAsset) return inlineAsset;
+  if (inlineAssets.length) return inlineAssets[0];
   if (!manifest || !Array.isArray(manifest.assets)) return null;
   if (typeof shot.selected_take === 'string' && shot.selected_take) {
     const selected = manifest.assets.find((/** @type {any} */ a) => a.asset_id === shot.selected_take);
@@ -319,7 +321,9 @@ function evaluateMotionCandidate(componentId, shot, adapter, strictMotionParams)
     || shot.expectedVersion !== undefined
     || shot.componentVersion !== undefined
     || shot.aspectRatio !== undefined
-    || shot.duration !== undefined;
+    || shot.aspect_ratio !== undefined
+    || shot.duration !== undefined
+    || shot.duration_sec !== undefined;
   if (!shouldValidate) {
     const def = adapter.component(componentId);
     return { ok: true, component: def, scene: null };
@@ -603,9 +607,11 @@ export function planRoutes(shots, {
       budgetRemainingCents: budgetCents - reservedCents,
       budgetSharePct,
       requiresApproval: true,
-      _prompt: shot.generation_prompt ?? shot.prompt ?? null,
-      _duration: shot.duration_sec ?? shot.duration ?? null,
-      _aspectRatio: shot.aspect_ratio ?? shot.aspectRatio ?? null,
+      // Kept on the route (not only inside the hash) so a plan saved to disk can be
+      // rehashed by the ledger bridge. Approval state never enters them.
+      prompt: shot.generation_prompt ?? shot.prompt ?? null,
+      duration: shot.duration_sec ?? shot.duration ?? null,
+      aspectRatio: shot.aspect_ratio ?? shot.aspectRatio ?? null,
     };
   });
 
@@ -621,9 +627,9 @@ export function planRoutes(shots, {
     model: r.model ?? null,
     estimatedCents: r.estimatedCents,
     manualOverride: r.manualOverride,
-    prompt: r._prompt ?? null,
-    duration: r._duration ?? null,
-    aspectRatio: r._aspectRatio ?? null,
+    prompt: r.prompt ?? null,
+    duration: r.duration ?? null,
+    aspectRatio: r.aspectRatio ?? null,
   }));
   const planHash = computePlanHash({ version: '2.0', budgetCents, reservedCents, fingerprintRows });
 
@@ -667,9 +673,6 @@ export function planRoutes(shots, {
 
   const routes = staged.map((entry) => {
     const clean = { ...entry };
-    delete clean._prompt;
-    delete clean._duration;
-    delete clean._aspectRatio;
     if (clean.route !== 'ai-video-candidate') return clean;
     if (effectiveApproved) {
       return {
