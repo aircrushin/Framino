@@ -254,6 +254,26 @@ function renderNotFoundPage(config, pathname, signedInEmail) {
   return renderLayout({ config, seo, currentPath: pathname, bodyHtml, signedInEmail });
 }
 
+/** @param {string | string[] | undefined} value */
+function headerValue(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+/**
+ * Rate-limit key for sign-in requests. Forwarded headers are client-controlled on a direct
+ * connection, so the TCP peer is the key. A reverse proxy should terminate TLS on this host
+ * or the limit applies to the proxy, not each visitor.
+ * @param {IncomingMessage} req
+ */
+function clientAddress(req) {
+  const peer = (req.socket?.remoteAddress ?? '').trim();
+  if (peer) return peer.slice(0, 64);
+  const forwarded = headerValue(req.headers['x-forwarded-for']);
+  const nearest = forwarded.split(',').map((part) => part.trim()).filter(Boolean).at(-1) ?? '';
+  return nearest.slice(0, 64);
+}
+
 /** @param {string} value */
 function safeDecode(value) {
   try {
@@ -517,9 +537,16 @@ export function createWebApp(options = {}) {
 
         // Auth routes
         if (method === 'POST' && pathname === '/api/auth/request-code') {
+          if (config.statelessRuntime) {
+            sendJson(res, 503, {
+              error: 'Sign-in is unavailable until commerce state is shared across instances.',
+              code: 'auth_unavailable',
+            });
+            return;
+          }
           const body = await readJsonBody(req);
           try {
-            const challenge = createEmailChallenge(store, String(body.email ?? ''), config);
+            const challenge = createEmailChallenge(store, String(body.email ?? ''), config, clientAddress(req));
             sendJson(res, 200, challenge);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid email address.' });
@@ -528,6 +555,13 @@ export function createWebApp(options = {}) {
         }
 
         if (method === 'POST' && pathname === '/api/auth/verify-code') {
+          if (config.statelessRuntime) {
+            sendJson(res, 503, {
+              error: 'Sign-in is unavailable until commerce state is shared across instances.',
+              code: 'auth_unavailable',
+            });
+            return;
+          }
           const body = await readJsonBody(req);
           const session = verifyEmailChallenge(store, String(body.challengeId ?? ''), String(body.code ?? ''), config);
           if (!session) {

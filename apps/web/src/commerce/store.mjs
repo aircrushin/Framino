@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
  * @property {string} provider
  * @property {string} providerSessionId
  * @property {string | null} providerPaymentId
+ * @property {string | null} providerChargeId
  * @property {string | null} checkoutUrl
  * @property {string} sku
  * @property {string} productVersion
@@ -31,6 +32,17 @@ import { randomBytes } from 'node:crypto';
  * @property {string} eventType
  * @property {string} orderId
  * @property {string} processedAt
+ *
+ * @typedef {object} PendingReversal
+ * @property {string} key
+ * @property {string} provider
+ * @property {string} eventId
+ * @property {'refunded' | 'disputed'} action
+ * @property {string} orderId
+ * @property {string | null} providerPaymentId
+ * @property {string | null} providerChargeId
+ * @property {'test' | 'live'} mode
+ * @property {string} recordedAt
  *
  * @typedef {object} EntitlementRecord
  * @property {string} id
@@ -75,6 +87,7 @@ import { randomBytes } from 'node:crypto';
  * @property {string} expiresAt
  * @property {boolean} used
  * @property {number} attempts
+ * @property {string} clientIp
  *
  * @typedef {object} AuditEvent
  * @property {string} at
@@ -85,6 +98,7 @@ import { randomBytes } from 'node:crypto';
  * @property {number} schemaVersion
  * @property {Record<string, OrderRecord>} orders
  * @property {Record<string, WebhookEventRecord>} webhookEvents
+ * @property {Record<string, PendingReversal>} pendingReversals
  * @property {Record<string, EntitlementRecord>} entitlements
  * @property {Record<string, OfflineLicenseCertificate>} licenses
  * @property {Record<string, SessionRecord>} sessions
@@ -98,6 +112,7 @@ function emptyState() {
     schemaVersion: 1,
     orders: {},
     webhookEvents: {},
+    pendingReversals: {},
     entitlements: {},
     licenses: {},
     sessions: {},
@@ -169,6 +184,12 @@ export class CommerceStore {
     return Object.values(this.state.orders).find((o) => o.providerPaymentId === providerPaymentId) ?? null;
   }
 
+  /** @param {string} providerChargeId */
+  findOrderByProviderCharge(providerChargeId) {
+    if (!providerChargeId) return null;
+    return Object.values(this.state.orders).find((o) => o.providerChargeId === providerChargeId) ?? null;
+  }
+
   /** @param {string} id */
   getOrder(id) {
     return this.state.orders[id] ?? null;
@@ -198,6 +219,40 @@ export class CommerceStore {
   saveWebhookEvent(record) {
     this.state.webhookEvents[record.key] = { ...record };
     this.#persist();
+  }
+
+  /**
+   * Remember a refund or dispute that arrived before the order had a payment or charge id.
+   * @param {PendingReversal} record
+   */
+  savePendingReversal(record) {
+    this.state.pendingReversals[record.key] = { ...record };
+    const entries = Object.values(this.state.pendingReversals)
+      .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+    while (entries.length > 1000) {
+      const oldest = entries.shift();
+      if (oldest) delete this.state.pendingReversals[oldest.key];
+    }
+    this.#persist();
+  }
+
+  /**
+   * Remove and return one reversal that matches this payment, so a later paid event cannot grant access.
+   * @param {{ provider: string, mode: 'test' | 'live', orderId: string, providerPaymentId: string | null, providerChargeId: string | null }} query
+   * @returns {PendingReversal | null}
+   */
+  takePendingReversal(query) {
+    const matches = Object.values(this.state.pendingReversals).filter((reversal) => {
+      if (reversal.provider !== query.provider || reversal.mode !== query.mode) return false;
+      if (query.orderId && reversal.orderId === query.orderId) return true;
+      if (query.providerPaymentId && reversal.providerPaymentId === query.providerPaymentId) return true;
+      if (query.providerChargeId && reversal.providerChargeId === query.providerChargeId) return true;
+      return false;
+    });
+    if (matches.length === 0) return null;
+    for (const match of matches) delete this.state.pendingReversals[match.key];
+    this.#persist();
+    return matches[0];
   }
 
   /** @param {string} orderId */
@@ -258,19 +313,26 @@ export class CommerceStore {
     }
   }
 
-  /** @param {AuthChallengeRecord} challenge */
+  /**
+   * Keep used challenges until they expire so the request window can count them.
+   * At capacity, refuse the new challenge instead of deleting one that can still be verified.
+   * @param {AuthChallengeRecord} challenge
+   */
   saveAuthChallenge(challenge) {
     const now = Date.now();
     for (const [id, existing] of Object.entries(this.state.authChallenges)) {
-      if (existing.used || Date.parse(existing.expiresAt) <= now) delete this.state.authChallenges[id];
+      if (Date.parse(existing.expiresAt) <= now) delete this.state.authChallenges[id];
     }
-    const outstanding = Object.values(this.state.authChallenges)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    while (outstanding.length >= 500) {
-      const oldest = outstanding.shift();
-      if (oldest) delete this.state.authChallenges[oldest.id];
+    const isNew = !this.state.authChallenges[challenge.id];
+    if (isNew && Object.keys(this.state.authChallenges).length >= 500) {
+      this.#persist();
+      throw new TypeError('Too many verification codes are outstanding. Try again later.');
     }
-    this.state.authChallenges[challenge.id] = { ...challenge, attempts: challenge.attempts ?? 0 };
+    this.state.authChallenges[challenge.id] = {
+      ...challenge,
+      attempts: challenge.attempts ?? 0,
+      clientIp: challenge.clientIp ?? '',
+    };
     this.#persist();
   }
 
@@ -306,7 +368,16 @@ export class CommerceStore {
   countRecentAuthChallenges(email, windowMs = 10 * 60 * 1000) {
     const cutoff = Date.now() - windowMs;
     return Object.values(this.state.authChallenges).filter(
-      (c) => c.email === email && Date.parse(c.createdAt) >= cutoff && !c.used,
+      (c) => c.email === email && Date.parse(c.createdAt) >= cutoff,
+    ).length;
+  }
+
+  /** @param {string} clientIp @param {number} [windowMs] */
+  countRecentAuthChallengesByIp(clientIp, windowMs = 10 * 60 * 1000) {
+    if (!clientIp) return 0;
+    const cutoff = Date.now() - windowMs;
+    return Object.values(this.state.authChallenges).filter(
+      (c) => c.clientIp === clientIp && Date.parse(c.createdAt) >= cutoff,
     ).length;
   }
 }

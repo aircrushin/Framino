@@ -9,6 +9,8 @@ import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 
 export const SESSION_COOKIE_NAME = 'framino_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const MAX_CHALLENGES_PER_EMAIL = 5;
+const MAX_CHALLENGES_PER_IP = 20;
 
 /** @param {string} value */
 export function normalizeEmail(value) {
@@ -77,11 +79,16 @@ export function parseCookies(header) {
  * @param {CommerceStore} store
  * @param {string} rawEmail
  * @param {WebConfig} config
+ * @param {string} [clientIp]
  */
-export function createEmailChallenge(store, rawEmail, config) {
+export function createEmailChallenge(store, rawEmail, config, clientIp = '') {
   const email = normalizeEmail(rawEmail);
-  if (store.countRecentAuthChallenges(email) >= 5) {
+  const ip = String(clientIp ?? '').trim().slice(0, 64);
+  if (store.countRecentAuthChallenges(email) >= MAX_CHALLENGES_PER_EMAIL) {
     throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+  }
+  if (ip && store.countRecentAuthChallengesByIp(ip) >= MAX_CHALLENGES_PER_IP) {
+    throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
   }
   const id = `chl_${randomBytes(12).toString('hex')}`;
   const code = String(randomInt(100000, 1000000));
@@ -94,6 +101,7 @@ export function createEmailChallenge(store, rawEmail, config) {
     expiresAt: new Date(now + CHALLENGE_TTL_MS).toISOString(),
     used: false,
     attempts: 0,
+    clientIp: ip,
   });
   store.recordAudit('auth.challenge_created', { email, challengeId: id });
   return {

@@ -10,10 +10,13 @@ let cachedApp = null;
 function getApp() {
   if (cachedApp) return cachedApp;
   const env = { ...process.env };
-  // Vercel instances do not share writable disk. Commerce stays disabled there until shared storage is configured.
-  if (env.VERCEL && !env.FRAMINO_DATA_DIR) {
-    env.FRAMINO_DATA_DIR = join(tmpdir(), 'framino-web-data');
-    env.FRAMINO_PAYMENT_MODE = 'disabled';
+  // A data directory is not a shared store: CommerceStore keeps one in-memory snapshot per instance.
+  // loadConfig() forces payments off and the auth routes refuse sign-in while this flag is set.
+  if (env.VERCEL) {
+    env.FRAMINO_STATELESS_RUNTIME = 'true';
+    if (!env.FRAMINO_DATA_DIR) {
+      env.FRAMINO_DATA_DIR = join(tmpdir(), 'framino-web-data');
+    }
   }
   if (env.VERCEL_URL && !env.FRAMINO_PUBLIC_URL) {
     env.FRAMINO_PUBLIC_URL = `https://${env.VERCEL_URL}`;

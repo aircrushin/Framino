@@ -134,6 +134,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     provider: config.paymentProvider,
     providerSessionId: '',
     providerPaymentId: null,
+    providerChargeId: null,
     checkoutUrl: null,
     sku: sku.id,
     productVersion: sku.currentVersion,
@@ -218,8 +219,37 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
 
   const order = (event.orderId ? store.getOrder(event.orderId) : null)
     ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null)
-    ?? (event.providerPaymentId ? store.findOrderByProviderPayment(event.providerPaymentId) : null);
+    ?? (event.providerPaymentId ? store.findOrderByProviderPayment(event.providerPaymentId) : null)
+    ?? (event.providerChargeId ? store.findOrderByProviderCharge(event.providerChargeId) : null);
   if (!order) {
+    if ((event.action === 'refunded' || event.action === 'disputed') && (event.providerPaymentId || event.providerChargeId)) {
+      const now = new Date().toISOString();
+      store.savePendingReversal({
+        key: `${event.provider}:${event.eventId}`,
+        provider: event.provider,
+        eventId: event.eventId,
+        action: event.action,
+        orderId: event.orderId,
+        providerPaymentId: event.providerPaymentId,
+        providerChargeId: event.providerChargeId,
+        mode: event.mode,
+        recordedAt: now,
+      });
+      store.saveWebhookEvent({
+        key: `${event.provider}:${event.eventId}`,
+        provider: event.provider,
+        eventId: event.eventId,
+        eventType: event.eventType,
+        orderId: event.orderId,
+        processedAt: now,
+      });
+      store.recordAudit('payment.reversal_deferred', {
+        provider: event.provider,
+        action: event.action,
+        mode: event.mode,
+      });
+      return { ok: true, duplicate: false, action: event.action, order: null, entitlement: null, deferred: true };
+    }
     throw new PaymentError('Webhook references an unknown order.', 404, 'order_not_found');
   }
   if (order.provider !== event.provider) {
@@ -261,8 +291,36 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
       );
     }
 
-    order.status = 'paid';
     order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
+    order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
+    const pendingReversal = store.takePendingReversal({
+      provider: event.provider,
+      mode: event.mode,
+      orderId: order.id,
+      providerPaymentId: order.providerPaymentId,
+      providerChargeId: order.providerChargeId,
+    });
+    if (pendingReversal) {
+      order.status = pendingReversal.action;
+      order.updatedAt = now;
+      store.saveOrder(order);
+      store.saveWebhookEvent({
+        key: `${event.provider}:${event.eventId}`,
+        provider: event.provider,
+        eventId: event.eventId,
+        eventType: event.eventType,
+        orderId: order.id,
+        processedAt: now,
+      });
+      store.recordAudit('entitlement.revoked', {
+        orderId: order.id,
+        reason: pendingReversal.action,
+        beforeGrant: true,
+      });
+      return { ok: true, duplicate: false, action: pendingReversal.action, order, entitlement: null };
+    }
+
+    order.status = 'paid';
     order.paidAt = order.paidAt ?? now;
     order.updatedAt = now;
     store.saveOrder(order);
@@ -321,6 +379,8 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
   }
 
   if (event.action === 'refunded' || event.action === 'disputed') {
+    order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
+    order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
     order.status = event.action;
     order.updatedAt = now;
     store.saveOrder(order);

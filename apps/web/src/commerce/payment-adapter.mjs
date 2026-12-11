@@ -14,6 +14,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
  * @property {string} orderId
  * @property {string} providerSessionId
  * @property {string | null} providerPaymentId
+ * @property {string | null} providerChargeId
  * @property {number | null} amountCents
  * @property {string | null} currency
  * @property {string | null} buyerEmail
@@ -271,6 +272,35 @@ export async function createProviderCheckoutSession(params) {
   throw new PaymentError(`Unsupported payment provider: ${config.paymentProvider}`, 400, 'unsupported_provider');
 }
 
+/** @param {any} value */
+function idString(value) {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object' && typeof value.id === 'string') return value.id;
+  return '';
+}
+
+/**
+ * Split a Stripe Checkout Session, Charge, or Dispute into the ids an order can be matched on.
+ * A dispute often carries only `charge`, so that id must not be dropped into the payment-intent field.
+ * @param {any} obj
+ */
+function readStripePaymentRefs(obj) {
+  const paymentIntent = idString(obj?.payment_intent);
+  const expandedCharge = obj?.payment_intent && typeof obj.payment_intent === 'object'
+    ? idString(obj.payment_intent.latest_charge)
+    : '';
+  const chargeId = [
+    idString(obj?.charge),
+    idString(obj?.latest_charge),
+    expandedCharge,
+    typeof obj?.id === 'string' ? obj.id : '',
+  ].find((id) => id.startsWith('ch_')) ?? '';
+  return {
+    providerPaymentId: paymentIntent.startsWith('pi_') ? paymentIntent : null,
+    providerChargeId: chargeId || null,
+  };
+}
+
 /**
  * Verify signature and normalize a webhook request from Stripe, Lemon Squeezy, or Test Sandbox.
  * @param {{ config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number }} params
@@ -298,6 +328,7 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
         : type === 'charge.dispute.created'
           ? 'disputed'
           : 'ignored';
+    const refs = readStripePaymentRefs(obj);
     return {
       provider: 'sandbox',
       eventId: String(parsed?.id ?? ''),
@@ -305,7 +336,8 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
       action,
       orderId: String(obj.metadata?.order_id ?? obj.client_reference_id ?? ''),
       providerSessionId: String((typeof obj.id === 'string' && obj.id.startsWith('cs_') ? obj.id : '') || obj.checkout_session_id || ''),
-      providerPaymentId: (typeof obj.payment_intent === 'string' ? obj.payment_intent : typeof obj.payment_intent === 'object' && obj.payment_intent?.id ? String(obj.payment_intent.id) : '') || (typeof obj.id === 'string' && obj.id.startsWith('ch_') ? obj.id : '') || null,
+      providerPaymentId: refs.providerPaymentId,
+      providerChargeId: refs.providerChargeId,
       amountCents: Number.isInteger(obj.amount_total) ? obj.amount_total : null,
       currency: typeof obj.currency === 'string' ? obj.currency.toLowerCase() : null,
       buyerEmail: typeof obj.customer_email === 'string' ? obj.customer_email.trim().toLowerCase() : null,
@@ -336,16 +368,7 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
         : type === 'charge.dispute.created'
           ? 'disputed'
           : 'ignored';
-    const paymentIntent = typeof obj.payment_intent === 'string'
-      ? obj.payment_intent
-      : typeof obj.payment_intent === 'object' && obj.payment_intent?.id
-        ? String(obj.payment_intent.id)
-        : '';
-    const chargeId = typeof obj.charge === 'string'
-      ? obj.charge
-      : typeof obj.id === 'string' && obj.id.startsWith('ch_')
-        ? obj.id
-        : '';
+    const refs = readStripePaymentRefs(obj);
     return {
       provider: 'stripe',
       eventId: String(parsed?.id ?? ''),
@@ -353,7 +376,8 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
       action,
       orderId: String(obj.metadata?.order_id ?? obj.client_reference_id ?? ''),
       providerSessionId: String((typeof obj.id === 'string' && obj.id.startsWith('cs_') ? obj.id : '') || obj.checkout_session_id || ''),
-      providerPaymentId: (typeof obj.payment_intent === 'string' ? obj.payment_intent : typeof obj.payment_intent === 'object' && obj.payment_intent?.id ? String(obj.payment_intent.id) : '') || (typeof obj.id === 'string' && obj.id.startsWith('ch_') ? obj.id : '') || null,
+      providerPaymentId: refs.providerPaymentId,
+      providerChargeId: refs.providerChargeId,
       amountCents: Number.isInteger(obj.amount_total) ? obj.amount_total : null,
       currency: typeof obj.currency === 'string' ? obj.currency.toLowerCase() : null,
       buyerEmail: typeof obj.customer_details?.email === 'string'
@@ -394,6 +418,7 @@ export function verifyAndParseWebhook({ config, provider, rawBody, headers, nowS
       orderId: String(custom.order_id ?? ''),
       providerSessionId: String(attrs.identifier ?? parsed?.data?.id ?? ''),
       providerPaymentId: parsed?.data?.id ? String(parsed.data.id) : null,
+      providerChargeId: null,
       amountCents: Number.isInteger(attrs.total) ? attrs.total : null,
       currency: typeof attrs.currency === 'string' ? attrs.currency.toLowerCase() : null,
       buyerEmail: typeof attrs.user_email === 'string' ? attrs.user_email.trim().toLowerCase() : null,

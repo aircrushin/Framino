@@ -30,6 +30,7 @@ import { resolve, sep } from 'node:path';
  * @property {number} downloadTtlSeconds
  * @property {boolean} ephemeralSecrets
  * @property {boolean} exposeDevAuthCode
+ * @property {boolean} statelessRuntime
  */
 
 const APP_ROOT = resolve(import.meta.dirname, '..');
@@ -72,7 +73,12 @@ export function loadConfig(env = process.env) {
     throw new TypeError(`FRAMINO_PUBLIC_URL must use http or https: ${rawUrl}`);
   }
 
-  const rawMode = (env.FRAMINO_PAYMENT_MODE ?? 'disabled').trim().toLowerCase();
+  const statelessRuntime = env.VERCEL === '1'
+    || env.VERCEL === 'true'
+    || env.FRAMINO_STATELESS_RUNTIME === 'true';
+  const rawMode = statelessRuntime
+    ? 'disabled'
+    : (env.FRAMINO_PAYMENT_MODE ?? 'disabled').trim().toLowerCase();
   if (rawMode !== 'disabled' && rawMode !== 'test' && rawMode !== 'live') {
     throw new TypeError(`Unsupported FRAMINO_PAYMENT_MODE: ${rawMode}`);
   }
@@ -214,6 +220,7 @@ export function loadConfig(env = process.env) {
     downloadTtlSeconds,
     ephemeralSecrets,
     exposeDevAuthCode,
+    statelessRuntime,
   });
 }
 

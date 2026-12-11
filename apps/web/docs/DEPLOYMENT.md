@@ -63,7 +63,7 @@ Verify:
 
 ## 2. Staging / Preview Deployment (Vercel)
 
-Vercel preview instances do not share writable storage. `api/index.mjs` therefore forces `FRAMINO_PAYMENT_MODE=disabled` when `FRAMINO_DATA_DIR` is unset, so staging serves the public pages without instance-local checkout or sign-in state. Configure shared storage before enabling commerce.
+Vercel runs more than one instance, and `CommerceStore` keeps a single in-memory snapshot of a JSON file. Setting `FRAMINO_DATA_DIR` does not make that safe: one instance can miss a code or payment the other accepted, and two instances can overwrite the file. While `VERCEL` is set, `loadConfig()` forces `FRAMINO_PAYMENT_MODE=disabled`, and `POST /api/auth/request-code` and `POST /api/auth/verify-code` return `503` with `auth_unavailable`. Public pages still render. Turn commerce on only after the store is replaced with one that is safe across instances, or run the app on a single host.
 
 - **Root Directory**: `apps/web`
 - **Framework Preset**: `Other` (`"framework": null` in `vercel.json`)
@@ -75,7 +75,7 @@ Vercel preview instances do not share writable storage. `api/index.mjs` therefor
 Configure in Vercel Preview / Staging (never Production until gates pass):
 
 - `FRAMINO_PUBLIC_URL`: `https://<your-staging-domain>`
-- `FRAMINO_PAYMENT_MODE`: `test` (or `disabled` for pure marketing preview)
+- `FRAMINO_PAYMENT_MODE`: forced to `disabled` on Vercel. Use `test` only on a single-instance host.
 - `FRAMINO_PAYMENT_PROVIDER`: `stripe` or `lemonsqueezy` (or `sandbox` for internal QA)
 - `FRAMINO_ALLOW_LIVE_PAYMENTS`: `false`
 - `FRAMINO_SESSION_SECRET`: 64-char hex secret
@@ -92,7 +92,7 @@ Configure in Vercel Preview / Staging (never Production until gates pass):
 
 The current `@framino/web` implementation ships a zero-dependency atomic JSON `CommerceStore` (`src/commerce/store.mjs`) and local filesystem private artifact reader (`src/commerce/distribution.mjs`) suitable for single-node hosts, CI, and staging verification. **Before enabling real live payments (`FRAMINO_PAYMENT_MODE=live`):**
 
-1. **Durable Database Adapter**: On serverless platforms (such as Vercel), `api/index.mjs` falls back to OS temp storage (`tmpdir()/framino-web-data`), which is ephemeral across cold starts. Production must either:
+1. **Durable Database Adapter**: On Vercel, checkout and sign-in stay disabled even when `FRAMINO_DATA_DIR` is set. `api/index.mjs` uses OS temp storage only as a scratch directory for that disabled runtime. Production must either:
    - Swap `CommerceStore` behind its existing method interface to managed Postgres (Neon / Supabase / RDS), **or**
    - Deploy `@framino/web` (`node src/server.mjs`) on a persistent single-instance host / container with a mounted durable volume for `FRAMINO_DATA_DIR` and encrypted daily backups.
 2. **Private Artifact Storage**: Host signed versioned Launch Kit releases outside Git — either on a persistent private volume mounted at `FRAMINO_PRIVATE_ARTIFACTS_DIR` or via private object storage (S3 / Cloudflare R2 / private Blob bucket) wired into `distribution.mjs`.

@@ -78,13 +78,13 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 | `FRAMINO_SESSION_SECRET` | ephemeral random | Yes (min 32 chars) | HMAC key for HttpOnly session cookies, auth challenges, and signed download tokens |
 | `FRAMINO_LICENSE_PRIVATE_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded PKCS#8 Ed25519 private key PEM for signing perpetual offline license certificates |
 | `FRAMINO_LICENSE_PUBLIC_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded SPKI Ed25519 public key PEM exposed at `/api/license/public-key` |
-| `FRAMINO_DATA_DIR` | `.data` | Optional (replace with DB in prod) | Directory for durable atomic JSON commerce/analytics state (`api/index.mjs` defaults to OS temp dir on Vercel) |
+| `FRAMINO_DATA_DIR` | `.data` | Optional (replace with DB in prod) | Single-process JSON store. On Vercel this does not enable checkout or sign-in; both stay disabled until a shared store exists. |
 | `FRAMINO_PRIVATE_ARTIFACTS_DIR` | empty | Yes | Directory outside the public repository holding `<sku>/<version>/SKILL.md` release assets; `loadConfig()` rejects paths inside `apps/web/public` or `apps/web/dist` |
 | `FRAMINO_DOWNLOAD_TTL_SECONDS` | `300` | Optional (`30`–`3600`) | Expiry lifetime for short-lived HMAC-signed download grants |
 
 ## Security & Licensing Guarantees
 1. **No fake payment success**: checkout return URLs (`/account?checkout=success`) never mint entitlements; only verified signed webhooks matching provider, mode, order ID, currency, and exact integer cent amount (`2900`) grant access.
-2. **Idempotency & revocation safety**: duplicate checkout requests reuse the original order; duplicate webhook event IDs are idempotent; refunds/disputes revoke active entitlements and immediately invalidate previously issued download URLs; delayed `paid` events cannot reactivate a refunded or disputed order (`409 order_already_reversed`).
+2. **Idempotency & revocation safety**: duplicate checkout requests reuse the original order; duplicate webhook event IDs are idempotent; refunds and disputes match a PaymentIntent or a Charge id and revoke active entitlements, including a reversal that arrives before the paid event; previously issued download URLs stop working; a later `paid` event cannot reactivate a reversed order (`409 order_already_reversed`).
 3. **Private source isolation**: paid releases belong outside git, `apps/web/public/`, and `apps/web/dist/`. `loadConfig()` rejects a private-artifact directory placed inside those directories. `scripts/build.mjs` checks selected public filenames and extensions, not arbitrary file contents, so source review remains a separate release check.
 4. **Perpetual offline rights**: every downloaded `.tar.gz` bundles `CHECKSUMS.sha256`, `OFFLINE_RIGHTS.txt`, and an Ed25519-signed `framino-license.json` verifiable completely offline via `/api/license/public-key`.
 

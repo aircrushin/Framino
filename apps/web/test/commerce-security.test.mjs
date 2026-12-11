@@ -472,3 +472,263 @@ test('authentication, cross-account permission isolation, and download path/toke
     await srv.close();
   }
 });
+
+test('burned verification codes still count, and a full challenge table does not drop a live code', async () => {
+  const srv = await startCommerceServer();
+  try {
+    /** @type {Array<{ challengeId: string, devPreviewCode: string }>} */
+    const issued = [];
+    for (let i = 0; i < 5; i += 1) {
+      const res = await fetch(`${srv.baseUrl}/api/auth/request-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'limited@example.com' }),
+      });
+      assert.equal(res.status, 200);
+      issued.push(await res.json());
+    }
+    const burned = issued[4];
+    const wrongCode = burned.devPreviewCode === '000000' ? '000001' : '000000';
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const guess = await fetch(`${srv.baseUrl}/api/auth/verify-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: burned.challengeId, code: wrongCode }),
+      });
+      assert.equal(guess.status, 401);
+    }
+    const sixth = await fetch(`${srv.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.50' },
+      body: JSON.stringify({ email: 'limited@example.com' }),
+    });
+    assert.equal(sixth.status, 400);
+    assert.match(await sixth.json().then((body) => body.error), /Too many verification codes/);
+
+    const stillValid = await fetch(`${srv.baseUrl}/api/auth/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: issued[0].challengeId, code: issued[0].devPreviewCode }),
+    });
+    assert.equal(stillValid.status, 200);
+  } finally {
+    await srv.close();
+  }
+
+  const ipServer = await startCommerceServer();
+  try {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await fetch(`${ipServer.baseUrl}/api/auth/request-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: `ip-${i}@example.com` }),
+      });
+      assert.equal(res.status, 200, `request ${i} should be inside the per-IP window`);
+    }
+    const blocked = await fetch(`${ipServer.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
+      body: JSON.stringify({ email: 'ip-overflow@example.com' }),
+    });
+    assert.equal(blocked.status, 400);
+    assert.match(await blocked.json().then((body) => body.error), /this network/);
+  } finally {
+    await ipServer.close();
+  }
+
+  const capServer = await startCommerceServer();
+  try {
+    const keeperRes = await fetch(`${capServer.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'keeper@example.com' }),
+    });
+    assert.equal(keeperRes.status, 200);
+    const keeper = await keeperRes.json();
+    const now = Date.now();
+    for (let i = 0; i < 499; i += 1) {
+      capServer.app.store.saveAuthChallenge({
+        id: `chl_fill_${i}`,
+        email: `fill-${i}@example.com`,
+        codeHash: 'ab'.repeat(32),
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+        used: false,
+        attempts: 0,
+        clientIp: '',
+      });
+    }
+    const overflow = await fetch(`${capServer.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'overflow@example.com' }),
+    });
+    assert.equal(overflow.status, 400);
+    assert.match(await overflow.json().then((body) => body.error), /outstanding/);
+    const keeperVerify = await fetch(`${capServer.baseUrl}/api/auth/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: keeper.challengeId, code: keeper.devPreviewCode }),
+    });
+    assert.equal(keeperVerify.status, 200);
+  } finally {
+    await capServer.close();
+  }
+});
+
+test('vercel stays stateless when a data directory is set', async () => {
+  const forced = loadConfig({
+    VERCEL: '1',
+    FRAMINO_PAYMENT_MODE: 'live',
+    FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
+    FRAMINO_PAYMENT_PROVIDER: 'stripe',
+    FRAMINO_DATA_DIR: '/tmp/framino-not-shared',
+  });
+  assert.equal(forced.statelessRuntime, true);
+  assert.equal(forced.paymentMode, 'disabled');
+
+  const srv = await startCommerceServer({
+    VERCEL: '1',
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'sandbox',
+  });
+  try {
+    assert.equal(srv.config.statelessRuntime, true);
+    assert.equal(srv.config.paymentMode, 'disabled');
+    const checkout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email: 'vercel@example.com' }),
+    });
+    assert.equal(checkout.status, 503);
+    const requestCode = await fetch(`${srv.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'vercel@example.com' }),
+    });
+    assert.equal(requestCode.status, 503);
+    assert.equal((await requestCode.json()).code, 'auth_unavailable');
+    const verify = await fetch(`${srv.baseUrl}/api/auth/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: 'chl_missing', code: '000000' }),
+    });
+    assert.equal(verify.status, 503);
+    assert.equal((await verify.json()).code, 'auth_unavailable');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('a charge-only dispute matches the order, and an earlier reversal blocks the paid grant', async () => {
+  const stripeSecret = randomBytes(24).toString('hex');
+  /** @type {typeof fetch} */
+  const mockFetch = async () => new Response(
+    JSON.stringify({ id: 'cs_test_race', url: 'https://checkout.stripe.com/c/pay/cs_test_race' }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+  const srv = await startCommerceServer({
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'stripe',
+    STRIPE_SECRET_KEY: ['sk', 'test', 'fixture', 'race'].join('_'),
+    STRIPE_WEBHOOK_SECRET: stripeSecret,
+  }, mockFetch);
+
+  /** @param {Record<string, unknown>} payload */
+  async function postStripe(payload) {
+    const raw = JSON.stringify(payload);
+    return fetch(`${srv.baseUrl}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'stripe-signature': signStripeWebhook(raw, stripeSecret),
+      },
+      body: raw,
+    });
+  }
+
+  try {
+    const earlyCheckout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email: 'early@example.com', idempotencyKey: 'idem_early' }),
+    });
+    assert.equal(earlyCheckout.status, 201);
+    const early = await earlyCheckout.json();
+
+    const earlyRefund = await postStripe({
+      id: 'evt_early_refund',
+      type: 'charge.refunded',
+      livemode: false,
+      data: { object: { id: 'ch_early', payment_intent: 'pi_early' } },
+    });
+    assert.equal(earlyRefund.status, 200);
+    const earlyRefundBody = await earlyRefund.json();
+    assert.equal(earlyRefundBody.deferred, true);
+    assert.equal(earlyRefundBody.order, null);
+
+    const paidAfterRefund = await postStripe({
+      id: 'evt_paid_after_refund',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: early.order.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_early',
+          latest_charge: 'ch_early',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'early@example.com',
+          client_reference_id: early.order.id,
+          metadata: { order_id: early.order.id, sku: 'launch-kit' },
+        },
+      },
+    });
+    assert.equal(paidAfterRefund.status, 200);
+    const paidAfterBody = await paidAfterRefund.json();
+    assert.equal(paidAfterBody.order.status, 'refunded');
+    assert.equal(paidAfterBody.entitlement, null);
+
+    const disputeCheckout = await fetch(`${srv.baseUrl}/api/checkout/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'launch-kit', email: 'dispute@example.com', idempotencyKey: 'idem_dispute' }),
+    });
+    assert.equal(disputeCheckout.status, 201);
+    const disputeOrder = await disputeCheckout.json();
+    const paid = await postStripe({
+      id: 'evt_paid_charge',
+      type: 'checkout.session.completed',
+      livemode: false,
+      data: {
+        object: {
+          id: disputeOrder.order.providerSessionId,
+          payment_status: 'paid',
+          payment_intent: 'pi_charge_only',
+          latest_charge: 'ch_dispute_only',
+          amount_total: 2900,
+          currency: 'usd',
+          customer_email: 'dispute@example.com',
+          client_reference_id: disputeOrder.order.id,
+          metadata: { order_id: disputeOrder.order.id, sku: 'launch-kit' },
+        },
+      },
+    });
+    assert.equal(paid.status, 200);
+    assert.equal((await paid.json()).entitlement.status, 'active');
+
+    const dispute = await postStripe({
+      id: 'evt_dispute_charge_only',
+      type: 'charge.dispute.created',
+      livemode: false,
+      data: { object: { id: 'dp_charge_only', charge: 'ch_dispute_only' } },
+    });
+    assert.equal(dispute.status, 200);
+    const disputeBody = await dispute.json();
+    assert.equal(disputeBody.order.status, 'disputed');
+    assert.equal(disputeBody.entitlement.status, 'revoked');
+  } finally {
+    await srv.close();
+  }
+});
