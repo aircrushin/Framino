@@ -114,6 +114,8 @@ importers:
         specifier: ^5.0.14
         version: 5.0.15(@types/react@19.3.0)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
 
+  apps/web: {}
+
   packages/framino-production:
     devDependencies:
       '@types/node':
