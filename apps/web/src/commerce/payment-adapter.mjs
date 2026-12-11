@@ -302,6 +302,49 @@ function readStripePaymentRefs(obj) {
 }
 
 /**
+ * A Checkout Session carries a PaymentIntent id. A dispute often carries only a Charge id.
+ * Ask Stripe for the missing half so the two events can be matched either way around.
+ * @param {{ config: WebConfig, event: VerifiedWebhookEvent, fetchImpl?: typeof fetch }} params
+ * @returns {Promise<VerifiedWebhookEvent>}
+ */
+export async function resolveStripePaymentRefs({ config, event, fetchImpl = fetch }) {
+  if (event.provider !== 'stripe') return event;
+  if ((event.providerPaymentId && event.providerChargeId) || (!event.providerPaymentId && !event.providerChargeId)) {
+    return event;
+  }
+  if (!config.stripeSecretKey) {
+    throw new PaymentError('STRIPE_SECRET_KEY is not configured.', 503, 'stripe_not_configured');
+  }
+  const headers = { Authorization: `Bearer ${config.stripeSecretKey}` };
+  if (event.providerPaymentId) {
+    const response = await fetchImpl(
+      `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(event.providerPaymentId)}`,
+      { headers },
+    );
+    const json = /** @type {any} */ (await response.json().catch(() => null));
+    const chargeId = typeof json?.latest_charge === 'string' ? json.latest_charge : '';
+    if (!response.ok || !chargeId.startsWith('ch_')) {
+      throw new PaymentError('Stripe PaymentIntent did not include a charge id.', 502, 'stripe_charge_unresolved');
+    }
+    return { ...event, providerChargeId: chargeId };
+  }
+  const response = await fetchImpl(
+    `https://api.stripe.com/v1/charges/${encodeURIComponent(event.providerChargeId ?? '')}`,
+    { headers },
+  );
+  const json = /** @type {any} */ (await response.json().catch(() => null));
+  const paymentIntent = typeof json?.payment_intent === 'string'
+    ? json.payment_intent
+    : typeof json?.payment_intent === 'object' && json.payment_intent?.id
+      ? String(json.payment_intent.id)
+      : '';
+  if (!response.ok || !paymentIntent.startsWith('pi_')) {
+    throw new PaymentError('Stripe Charge did not include a payment intent id.', 502, 'stripe_payment_unresolved');
+  }
+  return { ...event, providerPaymentId: paymentIntent };
+}
+
+/**
  * Verify signature and normalize a webhook request from Stripe, Lemon Squeezy, or Test Sandbox.
  * @param {{ config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number }} params
  * @returns {VerifiedWebhookEvent}

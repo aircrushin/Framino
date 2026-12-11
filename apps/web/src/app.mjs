@@ -260,18 +260,58 @@ function headerValue(value) {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+/** @param {string} value */
+function normalizeIp(value) {
+  const ip = value.trim().toLowerCase().replace(/%.*/, '');
+  return ip.startsWith('::ffff:') ? ip.slice('::ffff:'.length) : ip;
+}
+
+/** @param {string} ip */
+function ipv4ToInt(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map((part) => Number(part));
+  if (nums.some((num) => !Number.isInteger(num) || num < 0 || num > 255)) return null;
+  return (((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3]) >>> 0;
+}
+
+/** @param {string} ip @param {readonly string[]} trustedProxies */
+function isTrustedProxy(ip, trustedProxies) {
+  const normalized = normalizeIp(ip);
+  for (const entry of trustedProxies) {
+    const slash = entry.indexOf('/');
+    if (slash === -1) {
+      if (normalizeIp(entry) === normalized) return true;
+      continue;
+    }
+    const base = ipv4ToInt(entry.slice(0, slash));
+    const bits = Number(entry.slice(slash + 1));
+    const value = ipv4ToInt(normalized);
+    if (base == null || value == null || !Number.isInteger(bits) || bits < 0 || bits > 32) continue;
+    const mask = bits === 0 ? 0 : ((0xffffffff << (32 - bits)) >>> 0);
+    if ((value & mask) === (base & mask)) return true;
+  }
+  return false;
+}
+
 /**
- * Rate-limit key for sign-in requests. Forwarded headers are client-controlled on a direct
- * connection, so the TCP peer is the key. A reverse proxy should terminate TLS on this host
- * or the limit applies to the proxy, not each visitor.
+ * Rate-limit key for sign-in requests. X-Forwarded-For is used only when the TCP peer is listed in
+ * FRAMINO_TRUSTED_PROXIES. Otherwise every visitor behind one proxy would share that proxy's limit,
+ * and a direct client could forge the header.
  * @param {IncomingMessage} req
+ * @param {readonly string[]} trustedProxies
  */
-function clientAddress(req) {
-  const peer = (req.socket?.remoteAddress ?? '').trim();
-  if (peer) return peer.slice(0, 64);
-  const forwarded = headerValue(req.headers['x-forwarded-for']);
-  const nearest = forwarded.split(',').map((part) => part.trim()).filter(Boolean).at(-1) ?? '';
-  return nearest.slice(0, 64);
+function clientAddress(req, trustedProxies) {
+  const peer = normalizeIp(req.socket?.remoteAddress ?? '');
+  if (!peer || !isTrustedProxy(peer, trustedProxies)) return peer.slice(0, 64);
+  const forwarded = headerValue(req.headers['x-forwarded-for'])
+    .split(',')
+    .map((part) => normalizeIp(part))
+    .filter(Boolean);
+  for (let index = forwarded.length - 1; index >= 0; index -= 1) {
+    if (!isTrustedProxy(forwarded[index], trustedProxies)) return forwarded[index].slice(0, 64);
+  }
+  return peer.slice(0, 64);
 }
 
 /** @param {string} value */
@@ -546,7 +586,7 @@ export function createWebApp(options = {}) {
           }
           const body = await readJsonBody(req);
           try {
-            const challenge = createEmailChallenge(store, String(body.email ?? ''), config, clientAddress(req));
+            const challenge = createEmailChallenge(store, String(body.email ?? ''), config, clientAddress(req, config.trustedProxies));
             sendJson(res, 200, challenge);
           } catch (err) {
             sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid email address.' });
@@ -693,12 +733,13 @@ export function createWebApp(options = {}) {
           const sig = action === 'bad_signature'
             ? `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`
             : signStripeWebhook(rawBody, config.testWebhookSecret);
-          const processed = handlePaymentWebhook({
+          const processed = await handlePaymentWebhook({
             store,
             config,
             provider: 'sandbox',
             rawBody,
             headers: { 'stripe-signature': sig },
+            fetchImpl,
           });
           sendJson(res, 200, processed);
           return;
@@ -711,13 +752,21 @@ export function createWebApp(options = {}) {
             sendJson(res, 400, { error: 'Malformed request path.' });
             return;
           }
+          if (config.statelessRuntime) {
+            sendJson(res, 503, {
+              error: 'Payment webhooks are unavailable until commerce state is shared across instances.',
+              code: 'webhooks_unavailable',
+            });
+            return;
+          }
           const rawBody = await readRawBody(req);
-          const processed = handlePaymentWebhook({
+          const processed = await handlePaymentWebhook({
             store,
             config,
             provider,
             rawBody,
             headers: req.headers,
+            fetchImpl,
           });
           if (!processed.duplicate && processed.action === 'paid' && provider !== 'sandbox') {
             try {

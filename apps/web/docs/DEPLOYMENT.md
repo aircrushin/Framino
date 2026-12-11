@@ -63,7 +63,7 @@ Verify:
 
 ## 2. Staging / Preview Deployment (Vercel)
 
-Vercel runs more than one instance, and `CommerceStore` keeps a single in-memory snapshot of a JSON file. Setting `FRAMINO_DATA_DIR` does not make that safe: one instance can miss a code or payment the other accepted, and two instances can overwrite the file. While `VERCEL` is set, `loadConfig()` forces `FRAMINO_PAYMENT_MODE=disabled`, and `POST /api/auth/request-code` and `POST /api/auth/verify-code` return `503` with `auth_unavailable`. Public pages still render. Turn commerce on only after the store is replaced with one that is safe across instances, or run the app on a single host.
+Vercel runs more than one instance, and `CommerceStore` keeps a single in-memory snapshot of a JSON file. Setting `FRAMINO_DATA_DIR` does not make that safe: one instance can miss a code or payment the other accepted, and two instances can overwrite the file. While `VERCEL` is set, `loadConfig()` forces `FRAMINO_PAYMENT_MODE=disabled`. `POST /api/auth/request-code` and `POST /api/auth/verify-code` return `503` with `auth_unavailable`, and `POST /api/webhooks/*` returns `503` with `webhooks_unavailable` before any commerce state is written, so a provider can retry after the store is shared. Public pages still render. Turn commerce on only after the store is replaced with one that is safe across instances, or run the app on a single host.
 
 - **Root Directory**: `apps/web`
 - **Framework Preset**: `Other` (`"framework": null` in `vercel.json`)
@@ -94,7 +94,7 @@ The current `@framino/web` implementation ships a zero-dependency atomic JSON `C
 
 1. **Durable Database Adapter**: On Vercel, checkout and sign-in stay disabled even when `FRAMINO_DATA_DIR` is set. `api/index.mjs` uses OS temp storage only as a scratch directory for that disabled runtime. Production must either:
    - Swap `CommerceStore` behind its existing method interface to managed Postgres (Neon / Supabase / RDS), **or**
-   - Deploy `@framino/web` (`node src/server.mjs`) on a persistent single-instance host / container with a mounted durable volume for `FRAMINO_DATA_DIR` and encrypted daily backups.
+   - Deploy `@framino/web` (`node src/server.mjs`) on a persistent single-instance host / container with a mounted durable volume for `FRAMINO_DATA_DIR` and encrypted daily backups. If that host sits behind a reverse proxy, set `FRAMINO_TRUSTED_PROXIES` to the proxy addresses. `X-Forwarded-For` is ignored unless the TCP peer is in that list.
 2. **Private Artifact Storage**: Host signed versioned Launch Kit releases outside Git — either on a persistent private volume mounted at `FRAMINO_PRIVATE_ARTIFACTS_DIR` or via private object storage (S3 / Cloudflare R2 / private Blob bucket) wired into `distribution.mjs`.
 3. **Transactional Email Delivery**: In `live` mode, `createEmailChallenge()` intentionally suppresses `devPreviewCode` from HTTP responses. Wire a transactional email provider (Postmark / Resend / SES) in `src/commerce/auth.mjs` to email the 6-digit login code before opening `/account` to live buyers.
 4. **Live Payment Account & Keys**: Provision verified Stripe or Lemon Squeezy live credentials, configure the production webhook URL, verify signature validation against live webhook signing secrets, and confirm the $29 Launch Kit SKU.

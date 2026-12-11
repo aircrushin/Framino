@@ -140,7 +140,20 @@ test('idempotent checkout, signed Stripe webhook verification, replay protection
   const capturedRequests = [];
   /** @type {typeof fetch} */
   const mockFetch = async (input, init) => {
-    capturedRequests.push({ url: String(input), init });
+    const url = String(input);
+    capturedRequests.push({ url, init });
+    if (url.includes('/v1/payment_intents/')) {
+      return new Response(
+        JSON.stringify({ id: 'pi_test_001', latest_charge: 'ch_test_001' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/v1/charges/')) {
+      return new Response(
+        JSON.stringify({ id: 'ch_test_001', payment_intent: 'pi_test_001' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
     return new Response(
       JSON.stringify({ id: 'cs_test_mock_001', url: 'https://checkout.stripe.com/c/pay/cs_test_mock_001' }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -615,18 +628,91 @@ test('vercel stays stateless when a data directory is set', async () => {
     });
     assert.equal(verify.status, 503);
     assert.equal((await verify.json()).code, 'auth_unavailable');
+    const webhook = await fetch(`${srv.baseUrl}/api/webhooks/stripe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'evt_should_not_persist',
+        type: 'charge.refunded',
+        livemode: false,
+        data: { object: { id: 'ch_local_only', payment_intent: 'pi_local_only' } },
+      }),
+    });
+    assert.equal(webhook.status, 503);
+    assert.equal((await webhook.json()).code, 'webhooks_unavailable');
+    assert.equal(Object.keys(srv.app.store.state.webhookEvents).length, 0);
+    assert.equal(Object.keys(srv.app.store.state.pendingReversals).length, 0);
   } finally {
     await srv.close();
   }
 });
 
+test('trusted proxy configuration separates clients and ignores forwarded headers from other peers', async () => {
+  assert.throws(
+    () => loadConfig({ FRAMINO_TRUSTED_PROXIES: 'not-an-ip' }),
+    /FRAMINO_TRUSTED_PROXIES/,
+  );
+  const trusted = await startCommerceServer({ FRAMINO_TRUSTED_PROXIES: '127.0.0.1' });
+  try {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await fetch(`${trusted.baseUrl}/api/auth/request-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+        body: JSON.stringify({ email: `proxy-a-${i}@example.com` }),
+      });
+      assert.equal(res.status, 200, `client A request ${i} should be inside its own window`);
+    }
+    const blocked = await fetch(`${trusted.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10, 127.0.0.1' },
+      body: JSON.stringify({ email: 'proxy-a-extra@example.com' }),
+    });
+    assert.equal(blocked.status, 400);
+    const otherClient = await fetch(`${trusted.baseUrl}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.20' },
+      body: JSON.stringify({ email: 'proxy-b@example.com' }),
+    });
+    assert.equal(otherClient.status, 200);
+  } finally {
+    await trusted.close();
+  }
+});
+
 test('a charge-only dispute matches the order, and an earlier reversal blocks the paid grant', async () => {
   const stripeSecret = randomBytes(24).toString('hex');
+  /** @type {Record<string, string>} */
+  const chargesByIntent = {
+    pi_early: 'ch_early',
+    pi_later: 'ch_later',
+  };
+  let checkoutCount = 0;
   /** @type {typeof fetch} */
-  const mockFetch = async () => new Response(
-    JSON.stringify({ id: 'cs_test_race', url: 'https://checkout.stripe.com/c/pay/cs_test_race' }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } },
-  );
+  const mockFetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/v1/payment_intents/')) {
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      const charge = chargesByIntent[id] ?? '';
+      return new Response(JSON.stringify({ id, latest_charge: charge }), {
+        status: charge ? 200 : 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/v1/charges/')) {
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      const paymentIntent = Object.entries(chargesByIntent).find(([, charge]) => charge === id)?.[0] ?? '';
+      return new Response(JSON.stringify({ id, payment_intent: paymentIntent }), {
+        status: paymentIntent ? 200 : 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    checkoutCount += 1;
+    const id = `cs_test_race_${checkoutCount}`;
+    return new Response(
+      JSON.stringify({ id, url: `https://checkout.stripe.com/c/pay/${id}` }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
   const srv = await startCommerceServer({
     FRAMINO_PAYMENT_MODE: 'test',
     FRAMINO_PAYMENT_PROVIDER: 'stripe',
@@ -660,7 +746,7 @@ test('a charge-only dispute matches the order, and an earlier reversal blocks th
       id: 'evt_early_refund',
       type: 'charge.refunded',
       livemode: false,
-      data: { object: { id: 'ch_early', payment_intent: 'pi_early' } },
+      data: { object: { id: 'ch_early' } },
     });
     assert.equal(earlyRefund.status, 200);
     const earlyRefundBody = await earlyRefund.json();
@@ -676,7 +762,6 @@ test('a charge-only dispute matches the order, and an earlier reversal blocks th
           id: early.order.providerSessionId,
           payment_status: 'paid',
           payment_intent: 'pi_early',
-          latest_charge: 'ch_early',
           amount_total: 2900,
           currency: 'usd',
           customer_email: 'early@example.com',
@@ -705,8 +790,7 @@ test('a charge-only dispute matches the order, and an earlier reversal blocks th
         object: {
           id: disputeOrder.order.providerSessionId,
           payment_status: 'paid',
-          payment_intent: 'pi_charge_only',
-          latest_charge: 'ch_dispute_only',
+          payment_intent: 'pi_later',
           amount_total: 2900,
           currency: 'usd',
           customer_email: 'dispute@example.com',
@@ -722,7 +806,7 @@ test('a charge-only dispute matches the order, and an earlier reversal blocks th
       id: 'evt_dispute_charge_only',
       type: 'charge.dispute.created',
       livemode: false,
-      data: { object: { id: 'dp_charge_only', charge: 'ch_dispute_only' } },
+      data: { object: { id: 'dp_charge_only', charge: 'ch_later' } },
     });
     assert.equal(dispute.status, 200);
     const disputeBody = await dispute.json();

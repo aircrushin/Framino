@@ -2,7 +2,7 @@
 import { createPrivateKey, createPublicKey, randomBytes, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { getPurchasableSku } from './catalog.mjs';
 import { normalizeEmail } from './auth.mjs';
-import { createProviderCheckoutSession, PaymentError, verifyAndParseWebhook } from './payment-adapter.mjs';
+import { createProviderCheckoutSession, PaymentError, resolveStripePaymentRefs, verifyAndParseWebhook } from './payment-adapter.mjs';
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
@@ -184,10 +184,10 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
 /**
  * Process an incoming payment webhook with signature verification, replay protection,
  * strict order/amount matching, idempotency, and server-side entitlement minting.
- * @param {{ store: CommerceStore, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number }} params
+ * @param {{ store: CommerceStore, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number, fetchImpl?: typeof fetch }} params
  */
-export function handlePaymentWebhook({ store, config, provider, rawBody, headers, nowSec }) {
-  const event = verifyAndParseWebhook({ config, provider, rawBody, headers, nowSec });
+export async function handlePaymentWebhook({ store, config, provider, rawBody, headers, nowSec, fetchImpl }) {
+  let event = verifyAndParseWebhook({ config, provider, rawBody, headers, nowSec });
   if (!event.eventId) {
     throw new PaymentError('Webhook payload missing event id.', 400, 'missing_event_id');
   }
@@ -215,6 +215,10 @@ export function handlePaymentWebhook({ store, config, provider, rawBody, headers
       processedAt: new Date().toISOString(),
     });
     return { ok: true, duplicate: false, action: 'ignored', order: null, entitlement: null };
+  }
+
+  if (event.action === 'paid' || event.action === 'refunded' || event.action === 'disputed') {
+    event = await resolveStripePaymentRefs({ config, event, fetchImpl });
   }
 
   const order = (event.orderId ? store.getOrder(event.orderId) : null)
