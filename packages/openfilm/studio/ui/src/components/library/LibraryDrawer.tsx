@@ -11,7 +11,7 @@
  * it among the favorites, for every project.
  */
 import React from 'react';
-import { ChevronDown, ChevronsLeft, ChevronsRight, Plus, Search, Star, X } from 'lucide-react';
+import { Clapperboard, ChevronDown, ChevronsLeft, ChevronsRight, Plus, Search, Star, X } from 'lucide-react';
 import { useLanguage, useT } from '@/i18n';
 import { studioHost } from '@/lib/host';
 import {
@@ -93,11 +93,12 @@ export interface LibraryActions {
 /** The skills shown from outside the drawer (the app's chat): Discover, or one skill's page; `n` tells one request from the next. */
 export type SkillsRequest = { name?: string; n: number };
 
-export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, actions, tried, templateStatus, previewBar, previewPicture, dismissRef, onPreviewStart, onDownloadFailed, captions, speak, onServices, projectId = null, showSkills, under = 0, shown: isShown = true }: {
+export function LibraryDrawer({ motionKit, media, mediaScope, onMediaScope, mediaRequest, actions, tried, templateStatus, previewBar, previewPicture, dismissRef, onPreviewStart, onDownloadFailed, captions, speak, onServices, projectId = null, showSkills, under = 0, shown: isShown = true }: {
   media: React.ReactNode;
   /** the project's own media, or Saved */
   mediaScope: 'project' | 'saved';
   onMediaScope: (next: 'project' | 'saved') => void;
+  motionKit?: React.ReactNode;
   mediaRequest?: number;
   actions: LibraryActions;
   tried?: string | null;
@@ -129,6 +130,8 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
   /* the categories shown, in the person's order */
   const arranged = useLibraryArrangement();
   const categories = arrangedCategories(CATEGORIES, arranged).filter((c) => c.on).map((c) => c.id);
+  const [motionOpen, setMotionOpen] = React.useState(false);
+  const browsing = motionOpen && Boolean(motionKit);
   const [shownCat, setCat] = React.useState<Category>(SHOWN.cat);
   /* one turned off while it was shown: the media in its place */
   const cat: Category = categories.includes(shownCat) ? shownCat : 'media';
@@ -197,7 +200,7 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
     };
     return () => { dismissRef.current = () => false; };
   }, [dismissRef, closePreview, stopHover, picked, tried, player.item, voicePlayer.item]);
-  const show = (next: Category) => { SHOWN.cat = next; setCat(next); setGroup(firstLine(next)); setQuery(''); setSource(''); setSkillOpen(null); closePreview(); };
+  const show = (next: Category) => { setMotionOpen(false); SHOWN.cat = next; setCat(next); setGroup(firstLine(next)); setQuery(''); setSource(''); setSkillOpen(null); closePreview(); };
   const pickGroup = (next: string) => { SHOWN.group[cat] = next; setGroup(next); setQuery(''); setSkillOpen(null); closePreview(); };
   /* a section of the text category opened or closed; opened, it shows its first line unless one of its lines is shown */
   const toggleText = (section: TextSection) => {
@@ -217,13 +220,13 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
   React.useEffect(() => {
     if (!showSkills || showSkills.n === SHOWN.request) return;
     SHOWN.request = showSkills.n;
-    if (cat !== 'skill') show('skill');
+    if (browsing || cat !== 'skill') show('skill');
     if (!showSkills.name) { SHOWN.group.skill = 'discover'; setGroup('discover'); }
     setSkillOpen(showSkills.name ?? null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showSkills?.n]);
   React.useEffect(() => {
-    if (mediaRequest != null && cat !== 'media') show('media');
+    if (mediaRequest != null && (browsing || cat !== 'media')) show('media');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaRequest]);
   const fold = () => { SHOWN.folded = !folded; setFolded(!folded); };
@@ -427,19 +430,23 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
           onWheel={(e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY; }}
           className={`flex h-full min-w-0 flex-1 overflow-x-auto px-1 [scrollbar-width:none] ${bar.end ? '' : '[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)]'}`}
         >
-          {categories.map((id) => (
+          {categories.map((id, i) => <React.Fragment key={id}>
+            {i === 1 && motionKit ? <button type="button" aria-pressed={browsing} onClick={() => { show('media'); setMotionOpen(true); }}
+              className="relative my-1 flex min-w-[46px] shrink-0 flex-col items-center justify-center gap-px px-2 text-[10.5px] font-medium leading-[13px] text-[var(--text)] hover:text-[var(--accent)] aria-pressed:text-[var(--accent)]">
+              <Clapperboard size={18} />{t('motionKit.tab')}
+            </button> : null}
             <button
               key={id}
               type="button"
               onClick={() => show(id)}
-              aria-pressed={cat === id}
-              className={`relative my-1 flex min-w-[46px] shrink-0 flex-col items-center justify-center gap-px whitespace-nowrap rounded-md px-2 text-[10.5px] leading-[13px] ${cat === id ? 'font-semibold text-[var(--accent)]' : 'font-medium text-[var(--text)] hover:text-[var(--accent)]'}`}
+              aria-pressed={!browsing && cat === id}
+              className={`relative my-1 flex min-w-[46px] shrink-0 flex-col items-center justify-center gap-px whitespace-nowrap rounded-md px-2 text-[10.5px] leading-[13px] ${!browsing && cat === id ? 'font-semibold text-[var(--accent)]' : 'font-medium text-[var(--text)] hover:text-[var(--accent)]'}`}
             >
               {/* the one shown: its icon and name in the accent, nothing else */}
-              <CategoryIcon id={id} on={cat === id} size={18} />
+              <CategoryIcon id={id} on={!browsing && cat === id} size={18} />
               {t(`assetDrawer.cat_${id}`)}
             </button>
-          ))}
+          </React.Fragment>)}
         </nav>
         {bar.over ? (
           <button type="button" onClick={bar.toggle} title={t(bar.end ? 'assetDrawer.catsStart' : 'assetDrawer.catsMore')}
@@ -450,6 +457,7 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
         ) : null}
       </div>
       <div className="flex min-h-0 flex-1">
+        {browsing ? motionKit : <>
         {/* as wide as the person dragged its edge (RAIL), kept for next time */}
         <div className="relative flex shrink-0" style={{ width: rail }}>
           <RailEdge width={rail} onWidth={setRail} />
@@ -605,6 +613,7 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, mediaRequest, a
             </>
           )}
         </div>
+        </>}
       </div>
     </div>
   );

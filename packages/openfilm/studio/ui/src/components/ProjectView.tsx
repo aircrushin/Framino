@@ -29,6 +29,8 @@ import { replaceClip, type ReplaceFamily } from '@/lib/clip-replace';
 import { fillFor, filmLength, filmTemplate, isSlotSrc, markedClips, placeFrame, retimedTemplate, templateFolderOf, templateMark, templateMarks, templateOf, templateOfFolder, withPlaceFrame } from '@/lib/template-instance';
 import { keepTemplateFilm, TemplateFilmSection, TemplateSection, type TemplateHost } from '@/components/TemplateSection';
 import { cutMovesOn, headStyle, joinedStyle, presetsOn, restStyle, takesMotion, withCutMove, type Preset, type PresetSlot } from '@/lib/clip-presets';
+import { MotionBrowser, MotionInspector } from './FraminoMotion';
+import { motionOp, type Change as MotionChange } from '@/lib/framino-motion';
 import { ClipMotionSection, type ClipMotionHost } from '@/components/ClipMotionSection';
 import { TemplatePicker } from '@/components/TemplatePicker';
 import { isLibraryText, layoutTracks, type TimelineBlock, type TimelineTrack } from '@/lib/timeline-layout';
@@ -2565,6 +2567,28 @@ export function ProjectView({ projectId, onProject, onLeave }: {
   }, [loadTemplateFilm, templateFilmHost]);
   /* a template of the library the picked clip belongs to: its places for pictures, its words, picked whole
      (TemplateSection, lib/template-instance) */
+  const saveMotion = React.useCallback(async (change: MotionChange) => {
+    const current = filmRef.current;
+    if (!current || film.broken) return t('motionKit.failed');
+    const at = snapToFrame(timeRef.current) / 1000;
+    const src = `scenes/${change.scene.id}-${crypto.randomUUID()}.html`;
+    const before = new Set(current.tracks.flatMap(tr => tr.clips.map(c => c.id)));
+    try {
+      const op = motionOp(current, src, at, change);
+      const original = change.source;
+      if (original && (await api.readPage(projectId, original.clip.src)).rev !== original.rev) return t('motionKit.changed');
+      // Like other imported assets, immutable pages remain available for undo, redo and copies.
+      await api.writePage(projectId, src, change.page, null);
+      if (filmRef.current !== current) return t('motionKit.changed');
+      const failure = await edit([op], 'history.stepMotion');
+      if (!failure && !original) pickNewClip(before);
+      return failure;
+    } catch (e) {
+      if (e instanceof Error && ['overlap', 'changed'].includes(e.message)) return t(`motionKit.${e.message}`);
+      return t('motionKit.failed');
+    }
+  }, [projectId, film.broken, t, edit, pickNewClip]);
+
   const templateSection = React.useCallback((blocks: readonly TimelineBlock[]): React.ReactNode => {
     /* put in as one compound clip: its film's */
     const one = blocks.length === 1 ? blocks[0]! : null;
@@ -2572,6 +2596,10 @@ export function ProjectView({ projectId, onProject, onLeave }: {
     if (one && dir) return <TemplateFilmSection key={dir} folder={dir} load={loadTemplateFilm} hostOf={(film) => templateFilmHost(one, dir, film)} />;
     const value = filmRef.current;
     const first = blocks[0]?.clipId;
+    const motion = one && first ? filmClipOf(first) : null;
+    if (motion?.attrs?.['data-framino-motion']) return <MotionInspector
+      key={JSON.stringify([projectId, motion.id, motion.src, motion.time, motion.speed])}
+      projectId={projectId} clip={motion} folder={folder} save={saveMotion} />;
     const instance = first && value ? templateOf(value.tracks, first) : null;
     /* one of its clips, or several all its own */
     if (!instance || !value || !blocks.every((b) => b.clipId && instance.clips.includes(b.clipId))) return null;
@@ -2620,7 +2648,7 @@ export function ProjectView({ projectId, onProject, onLeave }: {
       pickAll: blocks.length < instance.clips.length ? () => { setStageElement(null); setSelectedKeys(instance.clips); } : null,
     };
     return <TemplateSection host={host} />;
-  }, [listing, language, projectId, tools, edit, editBlocks, toast, folder, loadTemplateFilm, templateFilmHost]);
+  }, [listing, language, projectId, tools, edit, editBlocks, toast, folder, loadTemplateFilm, templateFilmHost, saveMotion, filmClipOf]);
   /* a clip's animation (ClipMotionSection, lib/clip-presets): one of the library's motions in its In, Out or Loop, drawn
      on the clip's own picture, written into its style with the motion's keyframes and played once put on */
   const motionSection = React.useCallback((block: TimelineBlock): React.ReactNode => {
@@ -5082,7 +5110,7 @@ export function ProjectView({ projectId, onProject, onLeave }: {
         rect={independentLibrary ? freeGeometry?.panels.library ?? dockGeometry.library : chatLibraryRect}
         free={Boolean(freeGeometry)}
         onResize={updateWorkspace}>
-          <LibraryDrawer media={mediaPool(true)} mediaScope={mediaScope} onMediaScope={switchMedia} mediaRequest={revealMedia?.seq} actions={canvasOpen ? { ...library.actions, add: item => { if (['page', 'sound', 'group'].includes(item.kind)) void requestCanvasFiles(`${BUILT_IN}/${item.id}`, true); else { setCanvasOpen(false); library.actions.add(item); } }, tryOut: () => {} } : library.actions}
+          <LibraryDrawer motionKit={!canvasOpen && value && !film.broken ? <MotionBrowser folder={folder} portrait={stage.h > stage.w} save={saveMotion} /> : null} media={mediaPool(true)} mediaScope={mediaScope} onMediaScope={switchMedia} mediaRequest={revealMedia?.seq} actions={canvasOpen ? { ...library.actions, add: item => { if (['page', 'sound', 'group'].includes(item.kind)) void requestCanvasFiles(`${BUILT_IN}/${item.id}`, true); else { setCanvasOpen(false); library.actions.add(item); } }, tryOut: () => {} } : library.actions}
             tried={libraryTrial?.id ?? null} templateStatus={templateStatus} previewBar={canvasOpen ? null : libraryPreviewBar} previewPicture={canvasOpen || fullscreen ? null : libraryPreviewPicture} dismissRef={dismissLibraryPreview}
             onPreviewStart={canvasOpen ? pause : beginLibraryPreview} onDownloadFailed={onLibraryDownloadFailed} shown={libraryOpen} under={!independentLibrary ? hostAssets?.bottom ?? 0 : 0}
             captions={{
