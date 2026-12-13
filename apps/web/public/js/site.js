@@ -2,7 +2,7 @@
   'use strict';
 
   const SESSION_KEY = 'framino_anon_session_v1';
-  const UTM_KEY = 'framino_utm_v1';
+  const UTM_STORAGE_NAME = 'framino_utm_v1';
 
   function getSessionId() {
     try {
@@ -31,10 +31,10 @@
     }
     try {
       if (hasIncoming) {
-        window.sessionStorage.setItem(UTM_KEY, JSON.stringify(incoming));
+        window.sessionStorage.setItem(UTM_STORAGE_NAME, JSON.stringify(incoming));
         return { utm: incoming, isNewLanding: true };
       }
-      const stored = window.sessionStorage.getItem(UTM_KEY);
+      const stored = window.sessionStorage.getItem(UTM_STORAGE_NAME);
       return { utm: stored ? JSON.parse(stored) : {}, isNewLanding: false };
     } catch {
       return { utm: incoming, isNewLanding: hasIncoming };
