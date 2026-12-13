@@ -177,6 +177,10 @@ ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,heig
 
 ## 5. Status
 
+**Signed delivery and Studio integration (2026-12-13).** The CLI now discovers a verified installation automatically. The website signs the release manifest and Studio loads the installed page definitions at runtime. See [Studio motion editing](FRAMINO_STUDIO_MOTION.md) for the changed files, installation procedure, sandbox tests and remaining release requirements.
+
+### Original library delivery
+
 1. **What was implemented:**
    - Shared versioned motion schema, field validation, strict-CSP page builder, and deterministic `frame(t)` runtime in `skills/framino-launch/schema.mjs`.
    - Complete 30-component / 5-template public catalog metadata, schemas, defaults, composability declarations, and `16:9` + `9:16` examples in `skills/framino-launch/catalog.mjs`.

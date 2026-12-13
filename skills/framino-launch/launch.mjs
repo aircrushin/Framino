@@ -22,7 +22,7 @@ import { resolve, join, extname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
-  registry,
+  listInstalledComponents,
   catalog,
   templateCatalog,
   CATEGORY_COUNTS,
@@ -31,12 +31,14 @@ import {
   renderPage,
   buildTemplate,
   loadPrivatePack,
+  clearPrivatePack,
   hasTemplate,
   hasRenderer,
   getPrivatePackStatus,
   listCatalog,
 } from './motion.mjs';
 import {
+  refreshMotionRegistry,
   installSkill,
   listComponents,
   querySkills,
@@ -47,6 +49,7 @@ import {
   verifyAllInstalledSkills,
   verifySkillVersion,
 } from './registry.mjs';
+import { installedKit } from '../../packages/openfilm/studio/server/motion-kit.mjs';
 import { planRoutes } from './router.mjs';
 import { confirmSpend, preparePaidPlan, recoverProject } from './ledger-bridge.mjs';
 import { inspectProjectStatus, runAgentWorkflow } from './workflow.mjs';
@@ -402,11 +405,28 @@ export async function main(args) {
     throw new TypeError('--mine needs a directory; omit the option to use the default personal library');
   }
 
-  const packPath = values.pack ?? process.env.FRAMINO_LAUNCH_PACK;
-  if (packPath) await loadPrivatePack(packPath);
+  // main() is also callable repeatedly from one agent process. Never reuse a previous installation.
+  clearPrivatePack();
+  let packPath = values.pack ?? process.env.FRAMINO_LAUNCH_PACK;
+  if (packPath) {
+    await loadPrivatePack(packPath);
+  } else {
+    try {
+      const kit = installedKit();
+      if (kit) {
+        const entry = join(kit.root, 'index.mjs');
+        await loadPrivatePack(entry);
+        packPath = entry;
+      }
+    } catch {
+      clearPrivatePack();
+      console.warn('Installed Launch Kit unavailable. Using free components only.');
+    }
+  }
+  refreshMotionRegistry();
 
   /* ── Preserved foundation commands ─────────────────────────────────────── */
-  if (command === 'list' && !rest.length) return registry;
+  if (command === 'list' && !rest.length) return listInstalledComponents();
 
   if (command === 'catalog' && positionals.length === 0) {
     const components = listCatalog({ category: values.category, access: values.access }).map((item) => ({

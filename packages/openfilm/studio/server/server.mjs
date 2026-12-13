@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process';
 import { EditError, editProjectFilm, pageClipLook, readProjectFilm, settleProjectFilm } from './film.mjs';
 import { compoundOuter, readPartFilm, writePartFilm } from './parts.mjs';
 import { PARTS, compoundFolder, srcInto } from './compound.mjs';
+import { studioMotionKit } from './motion-kit.mjs';
 import { readPage, writePage } from './page-text.mjs';
 import { FileError, bringIn, collect, extractAudio, freezeFrame, importFile, inside, listFiles, makeFolder, moveCheck, moveFile, readable, relink, trashFile } from './files.mjs';
 import { mediaReferences } from '../../src/media-links.mjs';
@@ -236,6 +237,7 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
     }
 
     authorize(req);
+    if (path === '/api/motion-kit' && req.method === 'GET') return json(res, 200, studioMotionKit());
     const parts = path.slice('/api/'.length).split('/').map(decodeURIComponent);
 
     /* stop: another app is taking over this machine's Studio, or `openfilm open` starts it afresh (`whenIdle`: not

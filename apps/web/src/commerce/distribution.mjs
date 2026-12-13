@@ -1,9 +1,9 @@
 // @ts-check
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createHash, createHmac, createPrivateKey, sign, timingSafeEqual } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { findActiveEntitlement } from './entitlements.mjs';
+import { findActiveEntitlement, verifyOfflineLicense } from './entitlements.mjs';
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
@@ -13,6 +13,7 @@ import { findActiveEntitlement } from './entitlements.mjs';
 
 const SAFE_SKU = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const SAFE_VERSION = /^\d+\.\d+\.\d+$/;
+const GENERATED_NAMES = new Set(['checksums.sha256', 'checksums.sig', 'framino-license.json', 'offline_rights.txt']);
 
 export class DistributionError extends Error {
   /** @param {string} message @param {number} statusCode @param {string} code */
@@ -26,7 +27,7 @@ export class DistributionError extends Error {
 
 /**
  * Inspect a private release artifact folder outside the public repo.
- * Rejects path traversal and verifies SKILL.md exists so `openfilm skill add` works after unpack.
+ * Rejects path traversal and requires the release's SKILL.md entry point.
  * @param {string} artifactsRoot
  * @param {string} sku
  * @param {string} version
@@ -43,8 +44,14 @@ export function inspectPrivateArtifact(artifactsRoot, sku, version) {
   if (!candidate.startsWith(baseReal + sep)) {
     throw new DistributionError('Artifact path escapes configured artifacts directory.', 403, 'path_traversal');
   }
-  if (!existsSync(candidate) || !statSync(candidate).isDirectory()) {
-    return { available: false, reason: `Private release ${sku}@${version} is not mounted in private storage.`, files: [], rootDir: '' };
+  for (const path of [join(baseReal, sku), candidate]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      throw new DistributionError('Symlinked release directories are not permitted.', 400, 'symlink_disallowed');
+    }
+    if (!stat?.isDirectory()) {
+      return { available: false, reason: `Private release ${sku}@${version} is not mounted in private storage.`, files: [], rootDir: '' };
+    }
   }
   const releaseReal = realpathSync(candidate);
   if (!releaseReal.startsWith(baseReal + sep)) {
@@ -55,8 +62,18 @@ export function inspectPrivateArtifact(artifactsRoot, sku, version) {
   const files = [];
   /** @param {string} dir */
   const walk = (dir) => {
+    const names = new Set();
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name.startsWith('.') && entry.name !== '.well-known') continue;
+      const name = entry.name.toLowerCase();
+      if (dir === releaseReal && GENERATED_NAMES.has(name)) {
+        throw new DistributionError('Release contains a reserved generated filename.', 400, 'reserved_release_filename');
+      }
+      // Keep checksum lines unambiguous and paths portable across extraction platforms.
+      if (!/^[A-Za-z0-9_.@+ -]+$/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/.test(name) || names.has(name)) {
+        throw new DistributionError('Unsafe or ambiguous archive path.', 400, 'invalid_release_path');
+      }
+      names.add(name);
       const full = join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         throw new DistributionError('Symlinks are not permitted inside private skill releases.', 400, 'symlink_disallowed');
@@ -65,9 +82,6 @@ export function inspectPrivateArtifact(artifactsRoot, sku, version) {
         walk(full);
       } else if (entry.isFile()) {
         const relPath = relative(releaseReal, full).split(sep).join('/');
-        if (['CHECKSUMS.sha256', 'framino-license.json', 'OFFLINE_RIGHTS.txt'].includes(relPath)) {
-          throw new DistributionError(`Release contains reserved generated filename: ${relPath}`, 400, 'reserved_release_filename');
-        }
         const archiveName = `framino-${sku}-${version}/${relPath}`;
         if (Buffer.byteLength(archiveName, 'utf8') > 99) {
           throw new DistributionError(`Archive path exceeds POSIX ustar limit: ${archiveName}`, 400, 'archive_path_too_long');
@@ -229,8 +243,18 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
     throw new DistributionError(inspected.reason, 503, 'artifact_unavailable');
   }
 
+  const signingKey = createPrivateKey(config.licensePrivateKeyPem);
+  if (
+    signingKey.asymmetricKeyType !== 'ed25519' ||
+    !verifyOfflineLicense(license, config.licensePublicKeyPem).valid ||
+    license.mode !== entitlementOrder.mode || license.licenseId !== entitlement.licenseId ||
+    license.orderId !== entitlement.orderId || license.holderEmail !== entitlement.buyerEmail ||
+    license.sku !== payload.sku || !Array.isArray(license.entitledVersions) || !license.entitledVersions.includes(payload.version)
+  ) {
+    throw new DistributionError('Invalid offline license for this release.', 403, 'invalid_license');
+  }
+
   const rootName = `framino-${payload.sku}-${payload.version}`;
-  const checksumLines = inspected.files.map((f) => `${f.sha256}  ${f.relPath}`).join('\n') + '\n';
   const licenseJson = JSON.stringify(license, null, 2) + '\n';
   const offlineRightsTxt = [
     `Framino Private Skill Release: ${payload.sku} v${payload.version}`,
@@ -239,22 +263,33 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
     `Order ID: ${license.orderId}`,
     `Issued At: ${license.issuedAt}`,
     '',
-    'Perpetual Offline Rights:',
-    'You hold perpetual offline rights to use this purchased version (v' + payload.version + ') locally',
-    'to build and render commercial videos with Codex, Claude Code, and Framino Studio.',
-    'No runtime phone-home or cloud subscription is required to use these files.',
+    license.mode === 'test' ? 'Test license only. No commercial rights granted.' : `Perpetual Offline Rights: ${license.offlineRights}`,
     '',
-    'Install locally with OpenFilm CLI:',
-    `  tar -xzf ${rootName}.tar.gz`,
-    `  openfilm skill add ./${rootName}`,
+    'Extract into an empty directory. From the Framino source repository, run:',
+    '  node skills/framino-launch/install-kit.mjs <extracted-folder> --public-key <trusted-public-key.pem>',
+    `Use the path to ${rootName} and a public key obtained separately from a trusted source.`,
+    ...(license.mode === 'test' ? [
+      'For this sandbox release, set FRAMINO_KIT_DIR to an isolated absolute destination and append --allow-test.',
+      'Start the CLI and Studio with the same FRAMINO_KIT_DIR and FRAMINO_KIT_ALLOW_TEST=1 for sandbox use only.',
+    ] : []),
     '',
   ].join('\n');
 
+  // Bind the exact certificate and installation instructions to the payload, not just the artifact files.
+  const files = [
+    ...inspected.files,
+    { relPath: 'framino-license.json', content: Buffer.from(licenseJson) },
+    { relPath: 'OFFLINE_RIGHTS.txt', content: Buffer.from(offlineRightsTxt) },
+  ];
+  const checksums = Buffer.from(files.map((file) => {
+    const hash = 'sha256' in file ? file.sha256 : createHash('sha256').update(file.content).digest('hex');
+    return `${hash}  ${file.relPath}\n`;
+  }).join(''));
+  const signature = sign(null, checksums, signingKey).toString('base64');
   const archiveEntries = [
-    ...inspected.files.map((f) => ({ name: `${rootName}/${f.relPath}`, content: f.content })),
-    { name: `${rootName}/CHECKSUMS.sha256`, content: Buffer.from(checksumLines, 'utf8') },
-    { name: `${rootName}/framino-license.json`, content: Buffer.from(licenseJson, 'utf8') },
-    { name: `${rootName}/OFFLINE_RIGHTS.txt`, content: Buffer.from(offlineRightsTxt, 'utf8') },
+    ...files.map((f) => ({ name: `${rootName}/${f.relPath}`, content: f.content })),
+    { name: `${rootName}/CHECKSUMS.sha256`, content: checksums },
+    { name: `${rootName}/CHECKSUMS.sig`, content: Buffer.from(signature) },
   ];
   const tarGz = createTarGzBuffer(archiveEntries);
   const archiveSha256 = createHash('sha256').update(tarGz).digest('hex');

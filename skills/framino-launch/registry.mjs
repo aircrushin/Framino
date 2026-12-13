@@ -21,11 +21,12 @@ import { fileURLToPath } from 'node:url';
 import {
   VERSION as MOTION_VERSION,
   registry as builtinMotionRegistry,
-  component as builtinMotionComponent,
+  listInstalledComponents,
   normalizeScene as builtinNormalizeScene,
   renderPage as builtinRenderPage,
   launchTemplate as builtinLaunchTemplate,
 } from './motion.mjs';
+import { validateField } from './schema.mjs';
 import {
   SKILL_FILE,
   addSkills,
@@ -50,8 +51,6 @@ export const REPO_SKILLS_DIR = resolve(HERE, '..');
 export const SKILL_LOCK_FILE = '.framino-skills-lock.json';
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
-const SAFE_RASTER_RE = /^assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:png|jpe?g|webp)$/i;
 
 const isRecord = (/** @type {unknown} */ x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
@@ -220,16 +219,12 @@ const CATEGORY_SCENE_TYPES = Object.freeze({
  * @param {unknown} defaultValue
  */
 function ruleFromCatalogSpec(key, spec, defaultValue) {
-  if (spec.type === 'color') return { type: 'color', format: 'hex6', default: defaultValue };
-  if (spec.type === 'number') {
-    return { type: 'number', min: spec.min ?? -1e9, max: spec.max ?? 1e9, integer: spec.integer === true, default: defaultValue };
-  }
-  if (spec.type === 'asset') {
-    return { type: 'asset-path', allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'], optional: true, default: defaultValue };
-  }
-  if (spec.type === 'boolean') return { type: 'boolean', default: defaultValue };
-  if (spec.type === 'enum') return { type: 'enum', values: Array.isArray(spec.values) ? [...spec.values] : [], default: defaultValue };
-  if (spec.type === 'string') return { type: 'string', maxLength: spec.maxLength ?? (key === 'initials' ? 4 : 160), default: defaultValue };
+  const rule = { ...spec, default: defaultValue };
+  if (spec.type === 'color') return { ...rule, format: 'hex6' };
+  if (spec.type === 'number') return { ...rule, min: spec.min ?? -1e9, max: spec.max ?? 1e9, integer: spec.integer === true };
+  if (spec.type === 'asset') return { ...rule, type: 'asset-path', allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'], optional: true };
+  if (spec.type === 'string') return { ...rule, maxLength: spec.maxLength ?? (key === 'initials' ? 4 : 160) };
+  if (['boolean', 'enum', 'items', 'series', 'stringList'].includes(spec.type)) return rule;
   return null;
 }
 
@@ -357,30 +352,23 @@ function normalizeWithSchema(def, input) {
   }
   const props = { ...(def.props ?? {}), ...overrides };
   for (const [key, value] of Object.entries(props)) {
-    const spec = def.propSchema?.[key];
-    if (spec?.type === 'color' || key === 'background' || key === 'accentColor') {
-      if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) throw new TypeError(`Expected six-digit hex color: ${key}`);
-    } else if (spec?.type === 'number') {
-      if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e9) throw new TypeError(`Invalid metric: ${key}`);
-    } else if (spec?.type === 'asset-path') {
-      if (value !== '' && (typeof value !== 'string' || !SAFE_RASTER_RE.test(value))) {
-        throw new TypeError(`Expected a project-relative raster asset: ${key}`);
-      }
-    } else if (typeof value !== 'string' || value.length > (spec?.maxLength ?? 160)) {
-      throw new TypeError(`Invalid text prop: ${key}`);
-    }
+    props[key] = checkProp(key, value, def.propSchema[key]);
   }
   return { id: def.id, version: def.version, duration, aspectRatio, props };
 }
 
-/** Default adapter backed by skills/framino-launch/motion.mjs. */
-export const defaultRegistryAdapter = createRegistryAdapter({
-  version: MOTION_VERSION,
-  components: builtinMotionRegistry,
-  normalizeScene: builtinNormalizeScene,
-  renderPage: builtinRenderPage,
-  launchTemplate: builtinLaunchTemplate,
-});
+/** Keep the public asset-path alias while sharing field validation with Studio.
+ * @param {string} key @param {unknown} value @param {Record<string, any>} rule */
+function checkProp(key, value, rule) {
+  return validateField(key, value, rule.type === 'asset-path' ? { ...rule, type: 'asset' } : rule);
+}
+
+// Refresh after a pack is registered; router and workflow use this live ESM binding too.
+export let defaultRegistryAdapter = createRegistryAdapter();
+export function refreshMotionRegistry() {
+  defaultRegistryAdapter = createRegistryAdapter({ components: listInstalledComponents(), normalizeScene: builtinNormalizeScene });
+}
+
 
 /**
  * List registered motion components with optional filters.
@@ -545,42 +533,14 @@ export function validateComponentParams(input, { adapter = defaultRegistryAdapte
             : key === 'screenshot' ? { type: 'asset-path' }
               : { type: 'string', maxLength: key === 'initials' ? 4 : 160 }
       );
-      if (rule.type === 'color') {
-        if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) {
-          errors.push({ path: `props.${key}`, code: 'invalid_color', message: `${key} must be a 6-digit hex color (e.g. #64836D)` });
-        }
-      } else if (rule.type === 'number') {
-        const min = rule.min ?? -1e9;
-        const max = rule.max ?? 1e9;
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
-          errors.push({
-            path: `props.${key}`,
-            code: key === 'value' ? 'invalid_metric' : 'invalid_number',
-            message: key === 'value' ? 'value must be a finite number with |value| <= 1e9' : `${key} must be a finite number`,
-          });
-        }
-      } else if (rule.type === 'asset-path') {
-        if (value !== '' && (typeof value !== 'string' || !SAFE_RASTER_RE.test(value))) {
-          errors.push({
-            path: `props.${key}`,
-            code: 'invalid_asset_path',
-            message: `${key} must be empty or a safe project-relative raster path under assets/ (.png, .jpg, .jpeg, .webp)`,
-          });
-        }
-      } else if (rule.type === 'boolean') {
-        if (typeof value !== 'boolean') {
-          errors.push({ path: `props.${key}`, code: 'invalid_boolean', message: `${key} must be a boolean` });
-        }
-      } else if (rule.type === 'enum') {
-        const values = Array.isArray(rule.values) ? rule.values : [];
-        if (!values.includes(value)) {
-          errors.push({ path: `props.${key}`, code: 'invalid_enum', message: `${key} must be one of ${values.join(', ')}` });
-        }
-      } else {
-        const maxLen = rule.maxLength ?? (key === 'initials' ? 4 : 160);
-        if (typeof value !== 'string' || value.length > maxLen) {
-          errors.push({ path: `props.${key}`, code: 'invalid_text', message: `${key} must be a string of at most ${maxLen} characters` });
-        }
+      try {
+        checkProp(key, value, rule);
+      } catch (error) {
+        const kind = rule.type === 'asset-path' || rule.type === 'asset' ? 'asset_path'
+          : rule.type === 'number' && key === 'value' ? 'metric'
+            : rule.type === 'string' ? 'text' : rule.type;
+        errors.push({ path: 'props.' + key, code: 'invalid_' + kind,
+          message: error instanceof Error ? error.message : 'Invalid component property' });
       }
     }
   }

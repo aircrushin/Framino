@@ -1,14 +1,30 @@
 import React from 'react';
-import { Play, Plus, RotateCcw } from 'lucide-react';
-import pages from 'virtual:framino-motion';
+import { ArrowDown, ArrowUp, Play, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import free from 'virtual:framino-motion';
 import { api, type Clip } from '@/api';
 import { useT } from '@/i18n';
-import { lengthOf, motionChange, readMotion, type Change, type Scene, type Source } from '@/lib/framino-motion';
+import {
+  fieldValid, lengthOf, listSettings, mergeMotionKit, motionChange, previewPage, readMotion, replaceScene,
+  type Change, type Field, type MotionDefinition, type MotionKit, type Scene, type Source, type Value, type Values,
+} from '@/lib/framino-motion';
 import { FIELD, INPUT, Section } from './inspector-fields';
 
 const button = 'flex min-h-7 items-center justify-center gap-1.5 rounded-[var(--studio-radius)] px-2 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50';
 type Host = { save: (change: Change) => Promise<string | null>; folder: string };
 const key = (name: string) => `motionKit.${name}`;
+
+let pending: Promise<MotionKit> | undefined;
+function useMotionKit() {
+  const [kit, setKit] = React.useState<MotionKit>();
+  React.useEffect(() => {
+    let gone = false;
+    pending ??= api.motionKit().then(response => mergeMotionKit(free, response), () => mergeMotionKit(free))
+      .finally(() => { pending = undefined; });
+    pending.then(result => { if (!gone) setKit(result); });
+    return () => { gone = true; };
+  }, []);
+  return kit ?? { status: 'loading' as const, pages: free };
+}
 
 function Preview({ change, folder }: { change: Change; folder: string }) {
   const t = useT();
@@ -17,21 +33,14 @@ function Preview({ change, folder }: { change: Change; folder: string }) {
   const trimmed = source && length === lengthOf(source) && source.scene.id === scene.id;
   const start = trimmed ? source.clip.time?.[0] ?? 0 : 0;
   const speed = source?.clip.speed ?? 1;
-  // No parent access or messages. The frame driver and template are bundled, never read from disk.
+  // Only finite timing values enter the driver. The frame has no parent access or messages.
+  if (![start, speed, length].every(Number.isFinite)) return null;
   const driver = `<script>const draw = s => window.film.frame(${start} + s * ${speed});
     if (${play}) { const begin = performance.now(); function tick(now) {
       const s = Math.max(0, (now - begin) / 1000); draw(Math.min(s, ${length}));
       if (s < ${length}) requestAnimationFrame(tick);
     } requestAnimationFrame(tick); } else draw(${length * 0.65});</script>`;
-  let html = change.page;
-  if (scene.props.screenshot) {
-    const url = new URL(folder, location.href);
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      const img = new URL(String(scene.props.screenshot), url);
-      html = html.replace("img-src 'self'", `img-src ${img.origin}`)
-        .replace("image.src = '../' + p.screenshot;", () => `image.src = ${JSON.stringify(img.href)};`);
-    }
-  }
+  const html = previewPage(change.page, folder);
   return <div className="relative grid place-items-center overflow-hidden rounded-[var(--studio-radius)] bg-[var(--bg-viewer)]">
     <iframe key={play} title={t(key('preview'))} sandbox="allow-scripts" tabIndex={-1} referrerPolicy="no-referrer"
       srcDoc={html.replace('</body>', () => driver + '</body>')}
@@ -43,17 +52,31 @@ function Preview({ change, folder }: { change: Change; folder: string }) {
 
 export function MotionBrowser({ portrait, ...host }: Host & { portrait: boolean }) {
   const t = useT();
-  const [def, choose] = React.useState(pages[0]);
-  const change = motionChange(def, { ...def, aspectRatio: portrait ? '9:16' : '16:9' }, def.duration);
-  return <div data-motion-browser="" className="min-w-0 flex-1 overflow-y-auto p-3 pb-[calc(var(--drawer-under,0px)+12px)] text-[11px]">
-    <Preview key={def.id} change={change} folder={host.folder} />
-    <div className="my-2 flex flex-col gap-0.5">
-      {pages.map(item => <button key={item.id} type="button" aria-pressed={item === def} onClick={() => choose(item)}
-        className={`${button} justify-between text-left aria-pressed:bg-[var(--studio-selection)]`}>
-        <span>{t(key(item.id))}</span><span className="font-mono text-[var(--text-muted)]">{item.duration.toFixed(1)}s</span>
-      </button>)}
+  const { pages, status } = useMotionKit();
+  const [selected, choose] = React.useState(free[0].id);
+  const [search, setSearch] = React.useState('');
+  const query = search.trim().toLowerCase();
+  const matches = pages.filter(p => `${t(key(p.id))} ${p.id} ${p.category} ${p.access}`.toLowerCase().includes(query));
+  const def = matches.find(p => p.id === selected) ?? matches[0];
+  const change = React.useMemo(() => def && motionChange(def, {
+    id: def.id, version: def.version, duration: def.duration, props: def.props, aspectRatio: portrait ? '9:16' : '16:9',
+  }, def.duration), [def, portrait]);
+  return <div data-motion-browser="" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-3 pb-[calc(var(--drawer-under,0px)+12px)] text-[11px]">
+    <div className="flex shrink-0 items-center gap-2">
+      <span className={FIELD}><input type="search" className={`${INPUT} pl-2`} aria-label={t(key('search'))} placeholder={t(key('search'))}
+        value={search} onChange={e => setSearch(e.target.value)} /></span>
+      <span role="status" className="text-[var(--text-muted)]">{t(key(status))}</span>
     </div>
-    <Save change={change} save={host.save} action="insert" />
+    {change ? <>
+      <div className="shrink-0"><Preview key={def.id} change={change} folder={host.folder} /></div>
+      <Save change={change} save={host.save} action="insert" />
+      <div className="flex min-h-24 flex-1 flex-col gap-0.5 overflow-y-auto">
+        {matches.map(item => <button key={item.id} type="button" aria-pressed={item === def} onClick={() => choose(item.id)}
+          className={`${button} shrink-0 justify-between text-left aria-pressed:bg-[var(--studio-selection)]`}>
+          <span>{t(key(item.id))}</span><span className="font-mono text-[var(--text-muted)]">{item.duration.toFixed(1)}s</span>
+        </button>)}
+      </div>
+    </> : <p className="text-[var(--text-muted)]">{t('media.noMatch')}</p>}
   </div>;
 }
 
@@ -81,58 +104,122 @@ export function MotionInspector({ projectId, clip, ...host }: Host & { projectId
   const [source, setSource] = React.useState<Source | null | undefined>();
   const id = clip.attrs?.['data-framino-motion'];
   const version = clip.attrs?.['data-framino-motion-version'];
+  const { pages, status } = useMotionKit();
+  const def = pages.find(p => p.id === id && p.version === version);
   React.useEffect(() => {
     let gone = false;
-    const def = pages.find(p => p.id === id && p.version === version);
     if (!def || !/^scenes\/[\w-]+\.html$/.test(clip.src)) { setSource(null); return; }
+    setSource(undefined);
     api.readPage(projectId, clip.src).then(({ text, rev }) => {
       if (!gone) setSource({ scene: readMotion(def, clip, text), clip, rev });
     }).catch(() => { if (!gone) setSource(null); });
     return () => { gone = true; };
-  }, [projectId, clip.src, id, version]);
+  }, [projectId, clip.src, def]);
+  const message = !def && status !== 'installed' ? (status === 'loading' ? 'loading' : 'unavailable')
+    : source === null ? 'unsupported' : 'loading';
   return <Section id="framino-motion" title={t(key('tab'))}>
-    {source ? <Parameters {...host} source={{ ...source, clip }} /> : <p className="text-[11px] text-[var(--text-muted)]">{t(key(source === null ? 'unsupported' : 'loading'))}</p>}
+    {source && def && source.scene.id === def.id && source.clip.src === clip.src
+      ? <Parameters {...host} pages={pages} source={{ ...source, clip }} />
+      : <p className="text-[11px] text-[var(--text-muted)]">{t(key(message))}</p>}
   </Section>;
 }
 
-function Parameters({ source, folder, save }: Host & { source: Source }) {
+const row = 'grid grid-cols-[minmax(64px,32%)_minmax(0,1fr)] items-center gap-2 text-[11px] text-[var(--text-muted)]';
+const select = `${INPUT} w-full rounded-sm bg-[var(--bg-field)] px-1 focus:ring-1 focus:ring-[var(--accent)]`;
+
+function Parameters({ source, folder, save, pages }: Host & { source: Source; pages: readonly MotionDefinition[] }) {
   const t = useT();
   const [scene, setScene] = React.useState<Scene>(source.scene);
   const [length, setLength] = React.useState(lengthOf(source));
   const def = pages.find(p => p.id === scene.id)!;
-  const update = (name: string, value: string | number | boolean) => setScene({ ...scene, props: { ...scene.props, [name]: value } });
   let change: Change | null = null;
   try { change = motionChange(def, scene, length, source); } catch { /* incomplete field */ }
-  const row = 'grid grid-cols-[minmax(64px,32%)_minmax(0,1fr)] items-center gap-2 text-[11px] text-[var(--text-muted)]';
-  const select = `${INPUT} w-full rounded-sm bg-[var(--bg-field)] px-1 focus:ring-1 focus:ring-[var(--accent)]`;
   const replacing = scene.id !== source.scene.id;
   return <>
     <label className={row}>{t(key('component'))}<select className={select} value={def.id} onChange={e => {
       const next = pages.find(p => p.id === e.target.value)!;
       if (next.id === source.scene.id) { setScene(source.scene); return; }
-      const { title, subtitle, accentColor, background } = scene.props;
-      setScene({ id: next.id, version: next.version, aspectRatio: scene.aspectRatio, duration: next.duration, props: { ...next.props, title, subtitle, accentColor, background } });
+      setScene(replaceScene(scene, next));
     }}>{pages.map(p => <option key={p.id} value={p.id}>{t(key(p.id))}</option>)}</select></label>
     {change && <Preview key={scene.id} change={change} folder={folder} />}
     <label className={row}>{t(key('duration'))}<span className={FIELD}><input type="number" className={`${INPUT} pl-2`} step="0.001" min={0.001} value={Number.isFinite(length) ? length : ''} onChange={e => setLength(e.target.valueAsNumber)} /></span></label>
-    {Object.entries(def.schema).map(([name, spec]) => {
-      const value = scene.props[name];
-      const label = t(key(name));
-      return <label key={name} className={row}>{label}
-        {spec.type === 'boolean' ? <input type="checkbox" className="justify-self-start accent-[var(--accent)]" checked={Boolean(value)} onChange={e => update(name, e.target.checked)} />
-          : spec.type === 'enum' ? <select className={select} value={String(value)} onChange={e => update(name, e.target.value)}>{spec.values?.map(v => <option key={v} value={v}>{t(key(v))}</option>)}</select>
-          : <span className={FIELD}>
-            {spec.type === 'color' && <input type="color" aria-label={label} className="ml-1 h-5 w-6" value={String(value)} onChange={e => update(name, e.target.value)} />}
-            <input className={`${INPUT} pl-2`} aria-label={label} type={spec.type === 'number' ? 'number' : 'text'} name={name}
-              min={spec.min} max={spec.max} step={spec.integer ? 1 : 'any'} minLength={spec.minLength} maxLength={spec.maxLength}
-              placeholder={spec.type === 'asset' ? 'assets/…' : undefined} value={Number.isNaN(value) ? '' : String(value)}
-              onChange={e => update(name, spec.type === 'number' ? e.target.valueAsNumber : e.target.value)} />
-          </span>}
-      </label>;
-    })}
+    {Object.entries(def.schema).map(([name, spec]) => <Property key={name} name={name} path={name} spec={spec}
+      value={scene.props[name]} update={value => setScene({ ...scene, props: { ...scene.props, [name]: value } })} />)}
     <div className="flex items-center gap-2">
       <button type="button" className={button} title={t(key('reset'))} aria-label={t(key('reset'))} onClick={() => { setScene(source.scene); setLength(lengthOf(source)); }}><RotateCcw size={14} /></button>
       <div className="flex-1"><Save change={change} action={replacing ? 'replace' : 'apply'} save={save} /></div>
     </div>
   </>;
+}
+
+
+type PropertyProps = { name: string; path: string; spec: Field; value: Value; update: (value: Value) => void };
+
+function Property({ name, path, spec, value, update }: PropertyProps) {
+  const t = useT();
+  const label = t(key(name));
+  const lastColor = React.useRef('#181a19');
+  if (Array.isArray(value)) return <ListEditor {...{ label, path, spec, value, update }} />;
+  const transparent = spec.type === 'color' && spec.allowTransparent && value === 'transparent';
+  return <>
+    <label className={row}>{label}
+      {spec.type === 'boolean' ? <input name={path} type="checkbox" className="justify-self-start accent-[var(--accent)]" checked={Boolean(value)} onChange={e => update(e.target.checked)} />
+        : spec.type === 'enum' ? <select name={path} className={select} value={String(value)} onChange={e => update(e.target.value)}>
+          {spec.values?.map(v => <option key={v} value={v}>{t(key(v))}</option>)}
+        </select> : <span className={FIELD}>
+          {spec.type === 'color' && <input type="color" aria-label={label} className="ml-1 h-5 w-6"
+            value={/^#[0-9a-f]{6}$/i.test(String(value)) ? String(value) : '#181a19'} onChange={e => update(e.target.value)} />}
+          <input className={`${INPUT} pl-2`} aria-label={label} type={spec.type === 'number' ? 'number' : 'text'} name={path}
+            min={spec.min} max={spec.max} step={spec.integer ? 1 : 'any'} minLength={spec.minLength} maxLength={spec.maxLength}
+            aria-invalid={!fieldValid(name, value, spec)} placeholder={spec.type === 'asset' ? 'assets/…' : undefined}
+            value={Number.isNaN(value) ? '' : String(value)} onChange={e => update(spec.type === 'number' ? e.target.valueAsNumber : e.target.value)} />
+        </span>}
+    </label>
+    {spec.allowTransparent && <label className="flex items-center justify-end gap-2 text-[11px] text-[var(--text-muted)]">
+      <input type="checkbox" checked={!!transparent} className="accent-[var(--accent)]" onChange={e => {
+        if (e.target.checked && /^#[0-9a-f]{6}$/i.test(String(value))) lastColor.current = String(value);
+        update(e.target.checked ? 'transparent' : lastColor.current);
+      }} />
+      {t(key('transparent'))}
+    </label>}
+  </>;
+}
+
+function ListEditor({ label, path, spec, value, update }: Pick<PropertyProps, 'path' | 'spec' | 'update'> & {
+  label: string; value: (string | Values)[];
+}) {
+  const t = useT();
+  const { min, max, fields, create } = listSettings(spec);
+  function move(index: number, by: number) {
+    const next = value.slice();
+    next.splice(index + by, 0, ...next.splice(index, 1));
+    update(next);
+  }
+  return <fieldset className="min-w-0 text-[11px]">
+    <legend className="font-medium">{label} ({value.length}/{max})</legend>
+    {value.map((item, i) => {
+      const itemPath = `${path}[${i}]`;
+      const title = `${t(key('item'))} ${i + 1}`;
+      const set = (entry: string | Values) => update(value.map((v, j) => j === i ? entry : v));
+      return <div key={i} role="group" aria-label={title} className="mt-1 flex flex-col gap-1 border-t border-[var(--border)] pt-1">
+        <div className="flex items-center">
+          <span className="mr-auto text-[var(--text-muted)]">{title}</span>
+          <button type="button" className={button} aria-label={t(key('moveUp'))} disabled={!i} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
+          <button type="button" className={button} aria-label={t(key('moveDown'))} disabled={i === value.length - 1} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
+          {min !== max && <button type="button" className={button} aria-label={t(key('removeItem'))} disabled={value.length <= min}
+            onClick={() => update(value.filter((_, j) => j !== i))}><Trash2 size={13} /></button>}
+        </div>
+        {typeof item === 'string' ? <span className={FIELD}>
+          <input className={`${INPUT} pl-2`} name={itemPath} aria-label={title} minLength={1} maxLength={spec.itemMaxLength ?? 80}
+            value={item} aria-invalid={!item.length} onChange={e => set(e.target.value)} />
+        </span> : Object.entries(fields ?? {}).map(([name, child]) => <Property key={name} name={name} path={`${itemPath}.${name}`}
+          spec={child} value={item[name] ?? child.default ?? (child.type === 'boolean' ? false : '')}
+          update={v => set({ ...item, [name]: v })} />)}
+      </div>;
+    })}
+    {min !== max && <button type="button" className={`${button} mt-1`} disabled={value.length >= max} onClick={() => update([...value, create()])}>
+      <Plus size={13} />{t(key('addItem'))}
+    </button>}
+    {!fieldValid(path, value, spec) && <p role="alert" className="text-[var(--state-warning)]">{t(key('invalidList'))}</p>}
+  </fieldset>;
 }

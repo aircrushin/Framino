@@ -130,7 +130,7 @@ export function validateField(key, value, spec) {
         if (typeof entry.label !== 'string' || !entry.label.length || entry.label.length > 48 || CONTROL_CHAR_RE.test(entry.label)) {
           throw new TypeError('Invalid series label at ' + key + '[' + idx + ']');
         }
-        if (!Number.isFinite(entry.value) || Math.abs(entry.value) > 1e9) {
+        if (!Number.isFinite(entry.value) || Math.abs(entry.value) > 1e9 || (spec.positive && entry.value <= 0)) {
           throw new TypeError('Invalid series value at ' + key + '[' + idx + ']');
         }
         const out = { label: entry.label, value: entry.value };

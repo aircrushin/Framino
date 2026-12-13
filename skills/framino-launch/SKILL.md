@@ -11,13 +11,13 @@ The public repository ships:
 - The shared schema, validation, deterministic `frame(t)` runtime, and 30-component / 5-template catalog contract.
 - **5 free components**: `title-reveal`, `product-browser-reveal`, `metric-count`, `brand-reveal`, `cta-card`.
 - **1 free template**: `saas-product-launch` (30s, 6 scenes, `16:9` and `9:16`).
-- Fail-closed private pack loading (`loadPrivatePack`, `--pack <local-path>`, or `FRAMINO_LAUNCH_PACK`) for the **25 paid components** and **4 paid templates** (`website-showcase`, `feature-announcement`, `app-introduction`, `brand-launch-film`).
+- Verified offline installation for the **25 paid components** and **4 paid templates** (`website-showcase`, `feature-announcement`, `app-introduction`, `brand-launch-film`). Follow [Studio installation instructions](../../docs/FRAMINO_STUDIO_MOTION.md#install-and-run). The CLI automatically discovers installed releases. Reserve `--pack` and `FRAMINO_LAUNCH_PACK` for trusted developer sources only. Never point these overrides at a download.
 
 ## Workflow
 
 1. Confirm product name, template, aspect ratio (`16:9` or `9:16`), brand accent color (`#RRGGBB`), optional background color, and a local product screenshot if available. Ask for verified product claims; never present placeholder or demo metrics as facts.
 2. Inspect the catalog and installation status:
-   - `node skills/framino-launch/launch.mjs list` (the 5 free components)
+   - `node skills/framino-launch/launch.mjs list` (all installed components, 5 by default)
    - `node skills/framino-launch/launch.mjs catalog` (all 30 components + 5 templates, with `installed` status)
    - `node skills/framino-launch/launch.mjs templates` (the 5 video templates)
    - Filter by category or tier: `node skills/framino-launch/launch.mjs catalog --category product --access paid`
@@ -29,9 +29,8 @@ The public repository ships:
      `node skills/framino-launch/launch.mjs create ./my-launch --product Framino --ratio 16:9 --accent '#64836D'`
    - With a real product screenshot:
      `node skills/framino-launch/launch.mjs create ./my-launch --product Framino --ratio 16:9 --screenshot docs/framino-studio.png`
-   - With a controlled local private pack (25 paid components + 4 paid templates):
-     `node skills/framino-launch/launch.mjs create ./my-showcase --template website-showcase --product Framino --ratio 16:9 --pack /path/to/framino-launch-kit-private/index.mjs`
-     (or set `FRAMINO_LAUNCH_PACK=/path/to/framino-launch-kit-private/index.mjs`).
+   - With the verified Launch Kit installed, keep projects containing paid pages outside the public checkout:
+     `node skills/framino-launch/launch.mjs create ../my-showcase --template website-showcase --product Framino --ratio 16:9`
 5. Inspect the generated scene HTML pages and `production/launch-plan.json`. Replace demo copy and placeholder metrics with verified claims. Use native OpenFilm Studio edits or `film-doc.mjs`; never reconstruct `film.html` as a raw string.
 6. Visually verify and export locally using existing OpenFilm commands from the generated film folder:
    - `node packages/openfilm/bin/openfilm.mjs look` (contact sheet + determinism check)

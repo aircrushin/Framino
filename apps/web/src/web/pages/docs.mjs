@@ -50,9 +50,11 @@ export function renderDocsPage({ config, signedInEmail = null }) {
   ].join('\n');
 
   const offlineInstallCmd = [
-    'tar -xzf framino-launch-kit-1.0.0.tar.gz',
-    'cd framino-launch-kit-1.0.0 && shasum -a 256 -c CHECKSUMS.sha256',
-    'cd .. && openfilm skill add ./framino-launch-kit-1.0.0',
+    '# From the source checkout, with the archive and trusted account PEM outside it:',
+    'dest=$(mktemp -d)',
+    'tar -xzf ../framino-launch-kit-1.0.0.tar.gz -C "$dest"',
+    'node skills/framino-launch/install-kit.mjs "$dest/framino-launch-kit-1.0.0" --public-key ../issuer.pem',
+    'node skills/framino-launch/launch.mjs templates',
   ].join('\n');
 
   const routerCmd = 'node skills/framino-launch/launch.mjs plan ./shots.json --budget-cents 0';
@@ -150,9 +152,9 @@ export function renderDocsPage({ config, signedInEmail = null }) {
           </p>
           <ul>
             <li><strong>Short-lived signed downloads:</strong> download URLs expire automatically after ${config.downloadTtlSeconds} seconds and re-verify server-side entitlement on every request.</li>
-            <li><strong>Integrity checks:</strong> every archive includes <code>CHECKSUMS.sha256</code> for all release files.</li>
+            <li><strong>Integrity checks:</strong> every archive includes <code>CHECKSUMS.sha256</code> for all release files and a detached signature. Save the public key from your account as issuer.pem, never from the archive. Reload Studio after installation.</li>
             <li><strong>Perpetual offline certificate:</strong> every archive bundles <code>framino-license.json</code> signed with Ed25519 (key fingerprint <code>${esc(config.licenseKeyFingerprint)}</code>). No runtime network check is required to build or render videos with your purchased version.</li>
-            <li><strong>Updating:</strong> point updates within your entitled version appear in <code>/account</code>; re-extract and re-run <code>openfilm skill add</code> to update locally.</li>
+            <li><strong>Updating:</strong> extract your new download to a fresh directory. Set <code>FRAMINO_KIT_DIR</code> to a new absolute destination outside the checkout, run the installer again and use that same setting when starting Studio and the CLI. Your old installation stays intact.</li>
           </ul>
           ${codeBlock('Unpack, verify SHA-256 checksums, and install Launch Kit locally', offlineInstallCmd, 'docs-offline-install')}
         </section>

@@ -2,30 +2,48 @@
 
 ## Status
 
-The Studio workflow supports the five public Launch Kit components. In a film project, open **Library > Motion kit**, select a component, play its preview and insert at the playhead. Select a single motion clip in the timeline, then use **Properties > Motion kit** to edit its fields, duration and brand colors or switch components. Apply commits the draft; reset discards it. The new controls are localized in English, Simplified Chinese, Japanese, Korean and Spanish.
+Studio ships five public components and discovers another 25 from a verified Launch Kit installation. The Launch CLI creates projects from one free template and four installed templates in landscape or portrait. The commercial download flow was exercised locally in sandbox mode, with zero live orders and zero model calls.
+
+### Install and run
+
+From a source checkout with Node 22.18+ and dependencies installed, use `corepack pnpm dev` for interactive Studio. Free components require no extra files. For a purchased release, save the account's public PEM separately from the archive. Keep downloads, extracted files and projects containing paid pages outside the public checkout. Extract into a fresh empty directory. Run the following from the checkout, substituting the extracted folder and independently obtained PEM.
+
+```bash
+node skills/framino-launch/install-kit.mjs ../extracted/framino-launch-kit-1.0.0 --public-key ../issuer.pem
+node skills/framino-launch/launch.mjs templates
+node skills/framino-launch/launch.mjs create ../my-launch --template feature-announcement --product Demo --ratio 16:9
+node packages/openfilm/bin/openfilm.mjs open ../my-launch
+```
+
+- Installation uses `kits/launch-kit/1.0.0` under the shared Studio home (`OPENFILM_SHARED_HOME`, then `OPENFILM_HOME`, then `~/.openfilm`). The installer verifies the source and the copy, stores the issuer PEM beside the installation and refuses to overwrite either. For a separate installation, set `FRAMINO_KIT_DIR` to a fresh absolute destination for the installer, CLI and Studio. `FRAMINO_KIT_PUBLIC_KEY` can name a separate absolute issuer file. Reload Studio after installation.
+- Sandbox licenses require a separate `FRAMINO_KIT_DIR`, `--allow-test` during installation and `FRAMINO_KIT_ALLOW_TEST=1` at runtime. They grant no commercial rights. Never use the developer overrides `--pack` or `FRAMINO_LAUNCH_PACK` on downloaded files. They load trusted maintainer code directly.
+- In **Library > Motion kit**, search by name or ID, preview and insert at the playhead. Select a single timeline clip and open **Properties > Motion kit** to adjust fields, reorder list items, change duration, toggle transparent backgrounds where supported or switch components. Apply commits the draft. Reset discards it. Replace demo claims and numbers with verified material.
 
 ### Files and architecture
 
-- `packages/openfilm/studio/ui/vite.config.ts` and `ui/src/framino-motion.d.ts` expose the free pages rendered at build time by the [native adapter](FRAMINO_COMPONENT_PROTOCOL.md#native-adapter-interface). This keeps the renderer's serialized functions intact through UI minification. Building from source requires the repository's `skills/framino-launch` folder.
-- `ui/src/lib/framino-motion.ts` validates scene data using the shared schema and plans native `insert` or `fields` operations. `ui/src/components/{FraminoMotion,ProjectView}.tsx` and `ui/src/components/library/LibraryDrawer.tsx` connect the library, preview, inspector, page API and existing edit history. Labels live in `ui/src/i18n/{en,zh-CN,ja,ko,es}.ts`.
-- [Integration contract §§1, 2.1 and 9](FRAMINO_INTEGRATION_CONTRACT.md): `film.html` remains authoritative. A new user clip has no shot ID. A replacement preserves the selected clip's identity, shot attributes, style, placement and overrides. Changing parameters alone retains source trims. A new duration or replacement starts the new page at source time zero, accounting for playback speed. Extension into a following clip is refused. Pages are local `agent-code` and clips carry `data-framino-test="true"`. No provider or production ledger writes are involved.
-- A preview uses a bundled template in a sandboxed `srcdoc` iframe with scripts allowed but no same-origin permission. Project page text is not injected. Only a supported version whose scene data regenerates the original page byte for byte is editable. This boundary applies to the new preview, not to arbitrary pages in the existing film host. Saving checks the original revision, creates a fresh page in `scenes/`, then issues one Studio edit. Shared and historical pages are not overwritten.
+- For release engineering, run `node skills/framino-launch/stage-kit.mjs <trusted-pack/index.mjs> <fresh-private-artifacts-root>` outside any public output path. Point the sandbox website's `FRAMINO_PRIVATE_ARTIFACTS_DIR` at that root. `skills/framino-launch/{stage-kit,kit-paths,install-kit}.mjs` handle staging and installation. Release `launch-kit@1.0.0` carries pack `0.2.0`, schema 1. `apps/web/src/commerce/distribution.mjs` signs the SHA-256 manifest covering the payload, instructions and buyer certificate with Ed25519 after rechecking entitlement. Buyer instructions live in `apps/web/src/web/pages/docs.mjs` and `skills/framino-launch/SKILL.md`.
+- `packages/openfilm/studio/server/{motion-license,motion-kit,server}.mjs` verify the installation offline. Authorized `GET /api/motion-kit` returns status and prebuilt page definitions only. The Studio server does not import installed code. `skills/framino-launch/{launch,motion,registry}.mjs` load the verified CLI implementation and refresh the component registry. An unavailable automatic installation leaves free components usable. Explicit developer pack errors fail the command. CLI and Studio share `catalog.mjs` and `schema.mjs` validation.
+- `packages/openfilm/studio/ui/vite.config.ts` and `ui/src/framino-motion.d.ts` expose only free pages rendered by the [native adapter](FRAMINO_COMPONENT_PROTOCOL.md#native-adapter-interface) before UI minification. `ui/src/api.ts`, `ui/src/lib/framino-motion.ts` and `ui/src/components/FraminoMotion.tsx` connect installed pages to the existing drawer, inspector and native edit history. Labels live in `ui/src/i18n/{en,zh-CN,ja,ko,es}.ts`.
+- [Integration contract §§1, 2.1 and 9](FRAMINO_INTEGRATION_CONTRACT.md) governs `film.html`, shot identity and provenance. A user insertion has no invented shot ID. Replacements retain identity, shot attributes, style, placement and overrides. Parameter changes retain source trims. Retiming and replacement account for playback speed and reject overlap. Pages are local `agent-code` with `data-framino-test="true"`. There are no provider or production ledger writes from the inspector.
+- The preview uses a bundled or verified template in a sandboxed `srcdoc` iframe with scripts allowed and no same-origin permission. Only scenes whose parameters regenerate the original page byte for byte are editable. Saving checks page revision, creates a fresh file in `scenes/` and issues one `insert` or `fields` edit. Shared and historical pages remain intact.
 
-### Run and verify
+### Verification
 
-From the repository root, use `corepack pnpm dev` for interactive Studio. Build the UI before running the browser test. The export check needs Chromium, ffmpeg and ffprobe.
+Build the UI first. Browser tests require Chromium, ffmpeg and ffprobe. In the table, `$PACK` denotes the absolute path to a trusted local private entry outside the checkout. The website test removes staged artifacts and runs the CLI and Studio without the developer override.
 
 | Command | Observed result |
 | --- | --- |
-| `corepack pnpm --filter openfilm build:ui` | Built; Vite warned about chunks over 500 kB. |
-| `corepack pnpm typecheck` | All 5 workspace projects completed. |
-| `FRAMINO_TEST_RENDER=1 node --test packages/openfilm/studio/framino-motion.test.mjs` | 1 pass, 0 fail. Chromium checked overlap refusal, replacement, retiming, preservation of a split sibling and manual style, reload, parameter editing, sandboxed preview and insertion. Local export: ffprobe reported H.264, 1920x1080, 120 frames at a requested 24 fps. Three final test clips, zero provider clips. |
-| `node --test packages/openfilm/studio/ui/src/lib/framino-motion.test.ts packages/openfilm/studio/ui/src/editor/undo.test.ts packages/framino-production/test/{motion-library,launch-foundation}.test.mjs` | 28 tests: 27 pass, 0 fail, 1 skipped (private pack). Includes CLI page parity in both orientations, special text, custom pages, invalid input, locks, stale clips and undo. |
-| `node scripts/audit-public.mjs` | Failed: 1 generic-api-key finding in `apps/web/public/js/site.js:5`, unchanged from HEAD. No CJK, private, path or dependency findings. |
+| `corepack pnpm --filter openfilm build:ui` | Built with a Vite chunk size warning. |
+| `corepack pnpm typecheck` | All five workspace projects completed. |
+| `FRAMINO_TEST_RENDER=1 node --test packages/openfilm/studio/framino-motion.test.mjs` | 1 pass, 0 fail. Chromium checked overlap refusal, replacement, retiming, split sibling and style preservation, reload, editing, sandbox preview and insertion. H.264 1920x1080, 120 frames. |
+| `FRAMINO_LAUNCH_PACK="$PACK" node --test packages/framino-production/test/motion-library.test.mjs packages/openfilm/studio/ui/src/lib/{framino-motion,i18n-placeholders}.test.ts packages/openfilm/studio/ui/src/editor/undo.test.ts` | 26 pass, 0 fail, 0 skipped. Covers 30 components, both orientations, five templates, typed fields and undo. |
+| `node --test packages/framino-production/test/{agent-router-cli,launch-foundation,launch-chromium}.test.mjs` | 25 pass, 0 fail, 0 skipped. |
+| `FRAMINO_LAUNCH_PACK="$PACK" FRAMINO_TEST_STUDIO=1 FRAMINO_TEST_RENDER=1 node --test apps/web/test/*.test.mjs` | 33 pass, 0 fail, 0 skipped. A damaged installation retained free CLI access and disabled paid rendering. Includes `e2e-checkout-download`, `motion-license` and `launch-kit-delivery`. All four paid projects round-tripped. `packages/openfilm/studio/launch-kit-browser.mjs` verified 30 choices and edited a chart value and display label in Feature Announcement. The reopened project exported H.264 1920x1080, 672 frames at 24 fps. All media in these two export tests was local test content, zero provider clips. |
+| `node scripts/audit-public.mjs` | Failed on one pre-existing `generic-api-key` finding at `apps/web/public/js/site.js:5`, unchanged from HEAD. Zero CJK, private, path or dependency findings. |
 | `git diff --check` | No whitespace errors. |
 
 ### Limits and next steps
 
-- Private components are not bundled. Integrate them only through a trusted installed-pack interface. Custom or unavailable scenes remain read-only in this inspector.
-- Retained page versions can accumulate, including an unreferenced page if the film changes between the page write and the edit. Do not delete old pages without checking history and shared references.
-- The browser test ran in English. The other four locales were typechecked, not visually reviewed. The full monorepo test suite was not run. The unrelated web audit finding remains unresolved.
+- Template creation uses the CLI. Studio edits the resulting project. Custom or unavailable scenes remain read-only in this inspector. Retained pages can accumulate, including an unreferenced page if the film changes between page write and edit. Check history and shared references before removing files.
+- Browser tests used English on macOS. The other locales were typechecked without visual review. The full monorepo suite and Windows were not run.
+- Resolve the existing public audit finding, provision protected release storage and complete the [launch gates](FRAMINO_2_LAUNCH.md) before any live rollout. No live checkout or production deployment was performed.

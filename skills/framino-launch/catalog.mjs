@@ -628,7 +628,7 @@ export const COMPONENT_CATALOG = Object.freeze([
         maxLength: 28, group: 'content', default: 'CREATIVE FOCUS',
       },
       segments: {
-        type: 'series', label: 'Ring Segments', description: 'Two to five positive breakdown slices.',
+        type: 'series', positive: true, label: 'Ring Segments', description: 'Two to five positive breakdown slices.',
         minItems: 2, maxItems: 5, group: 'data',
         default: [
           { label: 'Story & Craft', value: 64, accent: true },

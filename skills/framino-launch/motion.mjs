@@ -2,7 +2,7 @@
 // and fail-closed loader for controlled private paid-kit distributions.
 // The frozen v1 component protocol (protocol.mjs) stays the boundary other agents integrate against.
 
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   SCHEMA_VERSION,
@@ -113,7 +113,7 @@ export async function loadPrivatePack(packPath) {
   if (typeof packPath !== 'string' || !packPath.trim()) {
     throw new TypeError('Private pack path must be a non-empty local file path');
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(packPath)) {
+  if (!isAbsolute(packPath) && /^[a-z][a-z0-9+.-]*:/i.test(packPath)) {
     throw new TypeError('Private pack path must be a local filesystem path, not a URL');
   }
   const absPath = resolve(packPath);

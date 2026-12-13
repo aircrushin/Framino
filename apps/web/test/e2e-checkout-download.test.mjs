@@ -1,7 +1,8 @@
 // @ts-check
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, verify } from 'node:crypto';
+import { verifyKit } from '../../../packages/openfilm/studio/server/motion-license.mjs';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -181,11 +182,12 @@ test('end-to-end buyer journey: UTM landing -> test checkout -> signed webhook -
     assert.ok(entries.has(`${rootPrefix}/framino-license.json`));
     assert.ok(entries.has(`${rootPrefix}/OFFLINE_RIGHTS.txt`));
 
-    const checksumLines = (entries.get(`${rootPrefix}/CHECKSUMS.sha256`)?.toString('utf8') ?? '')
-      .trim()
-      .split('\n')
-      .filter(Boolean);
-    assert.equal(checksumLines.length, 2);
+    const checksums = entries.get(`${rootPrefix}/CHECKSUMS.sha256`);
+    const signature = entries.get(`${rootPrefix}/CHECKSUMS.sig`);
+    assert.ok(checksums && signature);
+    assert.ok(verify(null, checksums, pubKeyRes.publicKeyPem, Buffer.from(signature.toString(), 'base64')));
+    const checksumLines = checksums.toString().trimEnd().split('\n');
+    assert.equal(checksumLines.length, entries.size - 2);
     for (const line of checksumLines) {
       const [expectedHash, relPath] = line.split(/\s{2}/);
       const raw = entries.get(`${rootPrefix}/${relPath}`);
@@ -196,8 +198,18 @@ test('end-to-end buyer journey: UTM landing -> test checkout -> signed webhook -
     assert.equal(embeddedLicense.licenseId, paid.entitlement.licenseId);
     assert.equal(verifyOfflineLicense(embeddedLicense, pubKeyRes.publicKeyPem).valid, true);
     const rightsText = entries.get(`${rootPrefix}/OFFLINE_RIGHTS.txt`)?.toString('utf8') ?? '';
-    assert.match(rightsText, /Perpetual Offline Rights/);
-    assert.match(rightsText, /openfilm skill add \.\/framino-launch-kit-1\.0\.0/);
+    assert.match(rightsText, /Test license only/);
+    assert.match(rightsText, /FRAMINO_KIT_DIR.*--allow-test/);
+    assert.ok(rightsText.includes('node skills/framino-launch/install-kit.mjs <extracted-folder> --public-key <trusted-public-key.pem>'));
+    const extracted = join(rootDir, rootPrefix);
+    mkdirSync(join(extracted, 'templates'), { recursive: true });
+    for (const name of ['SKILL.md', 'templates/product-launch.json', 'CHECKSUMS.sha256', 'CHECKSUMS.sig', 'framino-license.json', 'OFFLINE_RIGHTS.txt']) {
+      const content = entries.get(`${rootPrefix}/${name}`);
+      assert.ok(content);
+      writeFileSync(join(extracted, name), content);
+    }
+    assert.throws(() => verifyKit(extracted, pubKeyRes.publicKeyPem), /Test or unknown/);
+    assert.deepEqual(verifyKit(extracted, pubKeyRes.publicKeyPem, { allowTest: true }), { mode: 'test' });
 
     // 10. Confirm funnel analytics summary recorded UTM source & campaign
     const summary = await (await fetch(`${baseUrl}/api/analytics/summary`)).json();

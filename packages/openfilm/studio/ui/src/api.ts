@@ -127,6 +127,7 @@ export interface StudioProblem {
 }
 
 export const api = {
+  motionKit: () => call<import('./lib/framino-motion').MotionKit>('motion-kit', { cache: 'no-store' }),
   /** this Studio's version and the latest openfilm on npm; `check`: ask npm now */
   version: (check = false) => call<StudioVersion>(`version${check ? '?check=1' : ''}`),
   /** the newest openfilm, run in the background (`openfilm update`): Studio starts again on it; refused (ApiError, `body.code`) while busy */
