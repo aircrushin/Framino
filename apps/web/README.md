@@ -96,7 +96,7 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 Run the site as described in Local Development. Verification from the repository root:
 
 - `node scripts/audit-public.mjs` — 2,972 files, no findings.
-- `node --test --test-reporter=spec apps/web/test/*.test.mjs` — 22 passed, 0 failed, 1 skipped. Set `FRAMINO_LAUNCH_PACK` to a private pack entry to run the skipped delivery test.
+- `node --test --test-reporter=spec apps/web/test/*.test.mjs` — 22 passed, 0 failed, 1 skipped. To run the skipped delivery test, set `FRAMINO_LAUNCH_PACK` to the absolute path of a private pack entry file outside the checkout.
 - `node --test --test-reporter=spec packages/framino-production/test/launch-foundation.test.mjs packages/framino-production/test/launch-chromium.test.mjs` — 8 passed, 0 failed.
 - `corepack pnpm typecheck` — all 5 participating workspace projects passed.
 
