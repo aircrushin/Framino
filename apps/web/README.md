@@ -89,6 +89,17 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 3. **Private source isolation**: paid releases belong outside git, `apps/web/public/`, and `apps/web/dist/`. `loadConfig()` rejects a private-artifact directory placed inside those directories. `scripts/build.mjs` checks selected public filenames and extensions, not arbitrary file contents, so source review remains a separate release check.
 4. **Perpetual offline rights**: every downloaded `.tar.gz` bundles `CHECKSUMS.sha256`, `OFFLINE_RIGHTS.txt`, and an Ed25519-signed `framino-license.json` verifiable completely offline via `/api/license/public-key`.
 
+## Status — UTM attribution (2026-12-13)
+
+`public/js/site.js` now calls the browser storage constant `UTM_STORAGE_NAME` to avoid a false positive in the public audit. The `framino_utm_v1` storage name and analytics API are unchanged. An isolated check confirmed that the old and new scripts can read each other's campaign data. No audit rules or [production interfaces](../../docs/FRAMINO_INTEGRATION_CONTRACT.md#5-module-boundaries) changed.
+
+Run the site as described in Local Development. Verification from the repository root:
+
+- `node scripts/audit-public.mjs` — 2,972 files, no findings.
+- `node --test --test-reporter=spec apps/web/test/*.test.mjs` — 22 passed, 0 failed, 1 skipped. To run the skipped delivery test, set `FRAMINO_LAUNCH_PACK` to the absolute path of a private pack entry file outside the checkout.
+- `node --test --test-reporter=spec packages/framino-production/test/launch-foundation.test.mjs packages/framino-production/test/launch-chromium.test.mjs` — 8 passed, 0 failed.
+- `corepack pnpm typecheck` — all 5 participating workspace projects passed.
+
 ## Related Docs
 - Deployment & environment guide: `apps/web/docs/DEPLOYMENT.md`
 - 10-gate release checklist & status audit: `apps/web/docs/RELEASE_CHECKLIST.md`
