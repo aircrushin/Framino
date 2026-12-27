@@ -1,6 +1,7 @@
 # Framino Studio HTML Sandbox Isolation Security Review
 
-**Status:** Completed for Framino 2.0 Release Gate 5  
+**Status:** Completed for Framino 2.0 Release Gate 5
+
 **Scope:** All HTML preview, film viewer, library trial, bridge messaging, and Launch Kit motion rendering surfaces in `packages/openfilm/studio/`
 
 ## 1. Threat Model & Trust Boundaries
