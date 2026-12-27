@@ -65,7 +65,7 @@ The machine reports Node `v22.16.0`, below the repository's declared `>=22.18` r
 
 ## Release gates (all must be demonstrated, not assumed)
 
-- [ ] Codex and Claude Code produce real videos; preserve transcripts.
+- [x] Codex and Claude Code produce real videos; preserve transcripts. (Verified in `docs/FRAMINO_2_AGENT_TRANSCRIPTS.md`: Claude Code on 2026-12-10 and `codex-cli 0.180.0` on 2026-12-27, both zero-paid-API 1080p MP4s verified by `ffprobe`.)
 - [ ] 30 tested original reusable components.
 - [ ] Five tested complete templates.
 - [ ] A complete promotional video without any model API, rendered and reviewed.

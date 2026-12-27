@@ -384,18 +384,29 @@ test('skills registry supports query, search, dry-run install, versioned install
     const afterEscape = querySkills({ mine, source: 'mine', includeCore: false, includeBundled: false });
     assert.equal(afterEscape.some((s) => s.version === '9.9.9'), false);
 
-    // A symlink whose target cannot be read is a corrupt lock, not a missing one.
-    const hidden = join(work, 'hidden');
-    await mkdir(hidden);
-    await writeFile(join(hidden, 'lock.json'), lockText, 'utf8');
-    await chmod(hidden, 0);
-    try {
+    // An unreadable lock (e.g. a symlink to an unreadable target on POSIX, or a directory at the lock path on Windows) is a corrupt lock, not a missing one.
+    if (process.platform === 'win32') {
       await unlink(lockFile);
-      await symlink(join(hidden, 'lock.json'), lockFile);
-      const unreadable = readSkillLock(mine);
-      assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
-    } finally {
-      await chmod(hidden, 0o700);
+      await mkdir(lockFile);
+      try {
+        const unreadable = readSkillLock(mine);
+        assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
+      } finally {
+        await rm(lockFile, { recursive: true, force: true });
+      }
+    } else {
+      const hidden = join(work, 'hidden');
+      await mkdir(hidden);
+      await writeFile(join(hidden, 'lock.json'), lockText, 'utf8');
+      await chmod(hidden, 0);
+      try {
+        await unlink(lockFile);
+        await symlink(join(hidden, 'lock.json'), lockFile);
+        const unreadable = readSkillLock(mine);
+        assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
+      } finally {
+        await chmod(hidden, 0o700);
+      }
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -1350,6 +1361,26 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
     assert.equal(budget.reservedCents, 150);
     assert.equal(budget.perShot[1].route, 'blocked');
     assert.equal(budget.perShot[1].reason, 'approval-required');
+
+    // Regression: Windows PowerShell UTF-8 BOM JSON and { shots: [...] } wrapper work consistently in validate, budget, and plan
+    const bomSpecPath = join(work, 'bom-spec.json');
+    await writeFile(bomSpecPath, `\uFEFF${JSON.stringify({ id: 'title-reveal', duration: 5, aspectRatio: '16:9', props: { title: 'BOM OK' } })}`, 'utf8');
+    const valBom = await runCli(['validate', bomSpecPath]);
+    assert.equal(valBom.ok, true);
+    assert.equal(valBom.validCount, 1);
+
+    const wrappedShotsFile = join(work, 'wrapped-shots.json');
+    await writeFile(wrappedShotsFile, `\uFEFF${JSON.stringify({
+      shots: [
+        { shot_id: 'sh01', componentId: 'title-reveal' },
+        { shot_id: 'sh02', requiresGenerative: true, estimatedCents: 150 },
+      ],
+    })}`, 'utf8');
+    const wrappedBudget = await runCli(['budget', wrappedShotsFile, '--budget-cents', '200', '--auto-motion']);
+    const wrappedPlan = await runCli(['plan', wrappedShotsFile, '--budget-cents', '200', '--auto-motion']);
+    assert.equal(wrappedBudget.ok, true);
+    assert.equal(wrappedPlan.planHash, wrappedBudget.planHash);
+    assert.equal(wrappedPlan.reservedCents, 150);
 
     // Create dry-run & full workflow subprocess test
     const projOut = join(work, 'novakit-film');
