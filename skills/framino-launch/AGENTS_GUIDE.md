@@ -35,6 +35,9 @@ Framino 2.0 does **not** ship or require a standalone LLM runtime, proxy server,
    node packages/openfilm/bin/openfilm.mjs doctor
    node skills/framino-launch/launch.mjs skills search launch
    ```
+4. **Windows notes:**
+   - Windows PowerShell 5.1 writes UTF-8 with a leading BOM (`\uFEFF`) by default; `launch.mjs` accepts BOM-prefixed JSON files, and when capturing `plan` stdout to a file in PowerShell 5.1, write UTF-8 explicitly (e.g. via `[IO.File]::WriteAllText` or Node) rather than default UTF-16LE `>` redirection.
+   - On Windows, `codex exec -s workspace-write` runs inside a restricted token that blocks `child_process.spawn` (`browserType.launch: spawn EPERM`) for Playwright Chromium during `openfilm look` and `openfilm render`. Run rendering steps with `-s danger-full-access` in a trusted local workspace or execute `openfilm look` / `openfilm render` in an unsandboxed host shell.
 
 ---
 
@@ -104,7 +107,7 @@ Suppose a 4-shot video reuses an existing valid intro clip (`sh01`), renders `sh
    node skills/framino-launch/launch.mjs budget ./mixed-shots.json --budget-cents 200 --auto-motion --overrides ./overrides.json
    node skills/framino-launch/launch.mjs plan ./mixed-shots.json --budget-cents 200 --auto-motion --overrides ./overrides.json > ./route-plan.json
    ```
-   `budget` selects motion automatically and `plan` does not, so pass `--auto-motion` to both. Otherwise the saved plan is not the plan the person just priced. Notice that `sh03` is `route: "blocked"` with `reason: "approval-required"`, while `planHash` and `reservedCents: 120` are computed deterministically. Put any reused asset on the shot itself (`existingAsset` or `asset`). `budget` does not read a campaign manifest; pass `--manifest` to `plan` when the asset lives only there.
+   `budget` selects motion automatically and `plan` does not, so pass `--auto-motion` to both. Otherwise the saved plan is not the plan the person just priced. Both `budget` and `plan` accept either a JSON array `[...]` or `{ "shots": [...] }`. Paid generative shots must pin `generation_prompt`, `provider`, `model`, and `resolution` in the input so `prepare-paid` matches the approved route verbatim (unpinned paid routes fail closed with `request-plan-mismatch`). Notice that `sh03` is `route: "blocked"` with `reason: "approval-required"`, while `planHash` and `reservedCents: 120` are computed deterministically. Put any reused asset on the shot itself (`existingAsset` or `asset`). `budget` does not read a campaign manifest; pass `--manifest` to `plan` when the asset lives only there.
 2. **Get explicit user approval** bound to that exact `planHash`, budget cap (`maxBudgetCents: 200`), and approved `script` + `storyboard` in `production/manifest.json`. Serialize it as `./approval.json` (`state`, `planHash`, `budgetCents`, `reservedCents`, `maxBudgetCents`, `providerConfirmation`, `approvedBy`, `approvedAt`). Do not invent `sessionId`. The next step's `--confirm-spend` binds the spend to that process.
 3. **Always run crash recovery before invoking any paid command:**
    ```sh
@@ -153,4 +156,4 @@ node skills/framino-launch/launch.mjs skills update local/my-custom-skill --from
 
 ## Verified Agent Production Transcripts
 
-See `docs/FRAMINO_2_AGENT_TRANSCRIPTS.md` for recorded end-to-end Claude Code production results (11-stage workflow, `openfilm look`, 1080p MP4 `render` + `ffprobe`, and fail-closed mixed-media `prepare-paid` preflight) and the reproducible Codex CLI verification harness.
+See `docs/FRAMINO_2_AGENT_TRANSCRIPTS.md` for recorded end-to-end **Claude Code** and **Codex CLI** (`codex-cli 0.180.0`) production transcripts (11-stage workflow, parameter validation, `openfilm look`, 1080p MP4 `render` + `ffprobe`, and fail-closed mixed-media `prepare-paid` preflight) and the reproducible Codex CLI verification harness.
