@@ -28,7 +28,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null }) {
 
   const liveControlsHtml = isLive
     ? entry.propSpecs
-      .filter((spec) => spec.type !== 'asset')
+      .filter((spec) => spec.type === 'text' || spec.type === 'color' || spec.type === 'number')
       .map((spec) => `
         <div class="field-group">
           <label class="field-label" for="prop-${esc(spec.name)}">${esc(spec.name)} <span class="mono" style="color: var(--ink-muted); font-weight: 400;">(${esc(spec.type)})</span></label>

@@ -81,10 +81,24 @@ for (const rel of publicFiles) {
   }
 }
 
-// 4. Verify 10-slot showcase ledger
+// 4. Verify 10-slot showcase ledger and canonical component ID alignment
 const showcase = getShowcaseSummary();
-if (showcase.totalSlots !== 10 || showcase.publishedCount < 2) {
+if (showcase.totalSlots !== 10 || showcase.publishedCount < 9) {
   throw new Error(`Showcase verification failed: published=${showcase.publishedCount}, total=${showcase.totalSlots}`);
+}
+const canonicalSlugs = new Set(getAllCatalogEntries().map((e) => e.slug));
+for (const entry of showcase.entries) {
+  for (const slug of entry.componentsUsed) {
+    if (!canonicalSlugs.has(slug)) {
+      throw new Error(`Showcase slot ${entry.slot} (${entry.id}) references non-canonical component slug: ${slug}`);
+    }
+  }
+  if (entry.status === 'published') {
+    if (!entry.mediaFile || !entry.posterPath) {
+      throw new Error(`Published showcase slot ${entry.slot} (${entry.id}) missing media or poster path`);
+    }
+    assertExists(`media/${entry.mediaFile}`);
+  }
 }
 
 // 5. Build dist/public for static CDN / Vercel serving

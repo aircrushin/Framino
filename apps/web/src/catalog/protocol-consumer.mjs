@@ -20,7 +20,7 @@ export const ALLOWED_RATIOS = Object.freeze(['16:9', '9:16']);
 /**
  * @typedef {object} ComponentPropSpec
  * @property {string} name
- * @property {'text' | 'color' | 'number' | 'asset'} type
+ * @property {'text' | 'color' | 'number' | 'asset' | 'boolean' | 'enum' | 'list'} type
  * @property {string | number} defaultValue
  * @property {string} constraints
  * @property {string} description
@@ -35,7 +35,8 @@ export const ALLOWED_RATIOS = Object.freeze(['16:9', '9:16']);
  * @property {boolean} editable
  * @property {readonly string[]} aspectRatios
  * @property {'free' | 'paid'} access
- * @property {Readonly<Record<string, string | number>>} props
+ * @property {Readonly<Record<string, any>>} props
+ * @property {Readonly<Record<string, any>>} [schema]
  */
 
 const PROP_META = Object.freeze({
@@ -111,17 +112,74 @@ export function getMotionProtocol() {
 }
 
 /**
+ * Read-only canonical metadata catalog (all 30 components from skills/framino-launch/catalog.mjs).
+ * Contains ONLY public schemas and defaults — zero paid rendering implementation.
+ * @returns {readonly MotionComponentDefinition[]}
+ */
+export function getFullComponentCatalog() {
+  /** @type {any} */
+  const mod = motionModule;
+  const rawCatalog = Array.isArray(mod.catalog) ? mod.catalog : mod.registry;
+  return Object.freeze(rawCatalog.map(validateConsumedDefinition));
+}
+
+/**
  * Build typed parameter specifications for a component definition.
  * @param {MotionComponentDefinition} def
  * @returns {ComponentPropSpec[]}
  */
 export function describeComponentProps(def) {
+  const schema = def.schema && typeof def.schema === 'object' ? def.schema : null;
+  if (schema) {
+    return Object.entries(schema).map(([name, field]) => {
+      const rawType = String(field.type ?? 'string');
+      /** @type {ComponentPropSpec['type']} */
+      const type = rawType === 'color'
+        ? 'color'
+        : rawType === 'number'
+          ? 'number'
+          : rawType === 'asset'
+            ? 'asset'
+            : rawType === 'boolean'
+              ? 'boolean'
+              : rawType === 'enum'
+                ? 'enum'
+                : (rawType === 'stringList' || rawType === 'items' || rawType === 'series')
+                  ? 'list'
+                  : 'text';
+      const rawDefault = field.default;
+      const defaultValue = typeof rawDefault === 'string' || typeof rawDefault === 'number'
+        ? rawDefault
+        : typeof rawDefault === 'boolean'
+          ? String(rawDefault)
+          : Array.isArray(rawDefault)
+            ? `${rawDefault.length} items`
+            : '';
+      /** @type {string[]} */
+      const rules = [];
+      if (rawType === 'string' && field.maxLength) rules.push(`String, max ${field.maxLength} chars, textContent only`);
+      else if (rawType === 'color') rules.push(field.allowTransparent ? 'Hex color (#RRGGBB) or transparent' : '6-digit hex color (#RRGGBB)');
+      else if (rawType === 'number') rules.push(`Finite number${field.min != null ? `, min ${field.min}` : ''}${field.max != null ? `, max ${field.max}` : ''}`);
+      else if (rawType === 'enum' && Array.isArray(field.values)) rules.push(`One of: ${field.values.join(', ')}`);
+      else if (rawType === 'boolean') rules.push('Boolean (true | false)');
+      else if (rawType === 'asset') rules.push('Project-relative PNG, JPG, or WebP under assets/');
+      else if (field.minItems != null || field.maxItems != null) rules.push(`Structured list (${field.minItems ?? 1}-${field.maxItems ?? 8} entries)`);
+      else rules.push('Validated by motion protocol');
+      return {
+        name,
+        type,
+        defaultValue,
+        constraints: rules.join('; '),
+        description: String(field.description ?? field.label ?? 'Component parameter.'),
+      };
+    });
+  }
   return Object.entries(def.props).map(([name, defaultValue]) => {
     const meta = /** @type {Record<string, { type: 'text'|'color'|'number'|'asset', constraints: string, description: string }>} */ (PROP_META)[name];
     return {
       name,
       type: meta?.type ?? (typeof defaultValue === 'number' ? 'number' : 'text'),
-      defaultValue,
+      defaultValue: typeof defaultValue === 'string' || typeof defaultValue === 'number' ? defaultValue : String(defaultValue ?? ''),
       constraints: meta?.constraints ?? 'Validated by motion protocol',
       description: meta?.description ?? 'Component parameter.',
     };

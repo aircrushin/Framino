@@ -125,13 +125,14 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     </div>
   </section>
 
+  ${summary.pending.length > 0 ? `
   <section class="band band-mint">
     <div class="container">
       <div class="section-head">
         <div>
-          <h2>Pending render queue (Slots 03 to 10)</h2>
+          <h2>Pending render queue (${summary.pendingCount} remaining slot${summary.pendingCount === 1 ? '' : 's'})</h2>
           <p class="section-sub">
-            LiveDrop, Sera, promptMinder, ATLAST, and four Launch Kit v1.0 demonstration films stay pending until their ledger entry names a rendered MP4 and its verified metadata.
+            Slots without verified external product documentation and captures stay explicitly pending until their real MP4 is rendered locally and verified by ffprobe and SHA-256.
           </p>
         </div>
       </div>
@@ -139,7 +140,7 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
         ${pendingHtml}
       </div>
     </div>
-  </section>
+  </section>` : ''}
   `;
 
   const seo = buildSeoMeta({
