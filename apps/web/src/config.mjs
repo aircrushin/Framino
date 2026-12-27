@@ -5,6 +5,16 @@ import { resolve, sep } from 'node:path';
 /**
  * @typedef {'disabled' | 'test' | 'live'} PaymentMode
  * @typedef {'sandbox' | 'stripe' | 'lemonsqueezy'} PaymentProvider
+ * @typedef {'local' | 's3'} PrivateArtifactsStorage
+ *
+ * @typedef {object} PrivateArtifactsS3Config
+ * @property {string} endpoint
+ * @property {string} bucket
+ * @property {string} region
+ * @property {string} prefix
+ * @property {string} accessKeyId
+ * @property {string} secretAccessKey
+ * @property {boolean} forcePathStyle
  *
  * @typedef {object} WebConfig
  * @property {number} port
@@ -26,7 +36,9 @@ import { resolve, sep } from 'node:path';
  * @property {string} licensePublicKeyPem
  * @property {string} licenseKeyFingerprint
  * @property {string} dataDir
+ * @property {PrivateArtifactsStorage} privateArtifactsStorage
  * @property {string} privateArtifactsDir
+ * @property {PrivateArtifactsS3Config | null} privateArtifactsS3
  * @property {number} downloadTtlSeconds
  * @property {boolean} ephemeralSecrets
  * @property {boolean} exposeDevAuthCode
@@ -40,11 +52,11 @@ const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 /** @param {string | undefined} raw @returns {string} */
 function decodePemB64(raw) {
   if (!raw || !raw.trim()) return '';
-  const text = Buffer.from(raw.trim(), 'base64').toString('utf8');
+  const text = Buffer.from(raw.trim(), 'base64').toString('utf8').replace(/\r\n/g, '\n').trim();
   if (!text.includes('-----BEGIN ')) {
     throw new Error('Invalid base64 PEM key in environment configuration');
   }
-  return text;
+  return `${text}\n`;
 }
 
 /** @param {string} publicKeyPem */
@@ -103,6 +115,60 @@ export function loadConfig(env = process.env) {
   const lemonSqueezyVariantId = (env.LEMONSQUEEZY_VARIANT_ID ?? '').trim();
   const lemonSqueezyWebhookSecret = (env.LEMONSQUEEZY_WEBHOOK_SECRET ?? '').trim();
 
+  const rawPrivateDir = (env.FRAMINO_PRIVATE_ARTIFACTS_DIR ?? '').trim();
+  const s3EndpointRaw = (env.FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT ?? '').trim().replace(/\/+$/, '');
+  const s3Bucket = (env.FRAMINO_PRIVATE_ARTIFACTS_BUCKET ?? '').trim();
+  const rawStorage = (env.FRAMINO_PRIVATE_ARTIFACTS_STORAGE ?? '').trim().toLowerCase();
+  const inferredStorage = rawStorage || ((s3EndpointRaw || s3Bucket) && !rawPrivateDir ? 's3' : 'local');
+  if (inferredStorage !== 'local' && inferredStorage !== 's3') {
+    throw new TypeError(`Unsupported FRAMINO_PRIVATE_ARTIFACTS_STORAGE: ${inferredStorage}`);
+  }
+  /** @type {PrivateArtifactsStorage} */
+  const privateArtifactsStorage = inferredStorage;
+
+  /** @type {PrivateArtifactsS3Config | null} */
+  let privateArtifactsS3 = null;
+  if (privateArtifactsStorage === 's3') {
+    let parsedEndpoint;
+    try {
+      parsedEndpoint = new URL(s3EndpointRaw);
+    } catch {
+      throw new TypeError('FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT must be a valid S3/R2 URL when FRAMINO_PRIVATE_ARTIFACTS_STORAGE=s3.');
+    }
+    if (paymentMode === 'live' && parsedEndpoint.protocol !== 'https:') {
+      throw new Error('Live mode requires an https:// FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT.');
+    }
+    if (!['http:', 'https:'].includes(parsedEndpoint.protocol)) {
+      throw new TypeError('FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT must use http or https.');
+    }
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(s3Bucket)) {
+      throw new TypeError('Invalid FRAMINO_PRIVATE_ARTIFACTS_BUCKET name.');
+    }
+    const region = (env.FRAMINO_PRIVATE_ARTIFACTS_REGION ?? 'auto').trim() || 'auto';
+    if (!/^[a-z0-9-]+$/i.test(region)) {
+      throw new TypeError('Invalid FRAMINO_PRIVATE_ARTIFACTS_REGION.');
+    }
+    const prefix = (env.FRAMINO_PRIVATE_ARTIFACTS_PREFIX ?? 'private-releases').trim().replace(/^\/+|\/+$/g, '');
+    if (prefix && (prefix.includes('..') || !/^[A-Za-z0-9/_-]+$/.test(prefix))) {
+      throw new TypeError('Invalid FRAMINO_PRIVATE_ARTIFACTS_PREFIX.');
+    }
+    const accessKeyId = (env.FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID ?? '').trim();
+    const secretAccessKey = (env.FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY ?? '').trim();
+    if (!accessKeyId || !secretAccessKey) {
+      throw new Error('S3/R2 private artifact storage requires FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID and FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY.');
+    }
+    const forcePathStyle = (env.FRAMINO_PRIVATE_ARTIFACTS_FORCE_PATH_STYLE ?? 'true').trim().toLowerCase() !== 'false';
+    privateArtifactsS3 = Object.freeze({
+      endpoint: parsedEndpoint.origin + parsedEndpoint.pathname.replace(/\/+$/, ''),
+      bucket: s3Bucket,
+      region,
+      prefix,
+      accessKeyId,
+      secretAccessKey,
+      forcePathStyle,
+    });
+  }
+
   // Strict safety guard: never accidentally enable live charging.
   if (paymentMode === 'live') {
     if (!allowLivePayments) {
@@ -130,8 +196,8 @@ export function loadConfig(env = process.env) {
     if (!env.FRAMINO_LICENSE_PRIVATE_KEY_B64?.trim() || !env.FRAMINO_LICENSE_PUBLIC_KEY_B64?.trim()) {
       throw new Error('Live mode requires persistent Ed25519 license keys.');
     }
-    if (!env.FRAMINO_PRIVATE_ARTIFACTS_DIR?.trim()) {
-      throw new Error('Live mode requires FRAMINO_PRIVATE_ARTIFACTS_DIR pointing to private release packages.');
+    if (privateArtifactsStorage === 'local' && !rawPrivateDir) {
+      throw new Error('Live mode requires FRAMINO_PRIVATE_ARTIFACTS_DIR or FRAMINO_PRIVATE_ARTIFACTS_STORAGE=s3 pointing to private release packages.');
     }
   }
 
@@ -168,17 +234,22 @@ export function loadConfig(env = process.env) {
     licensePrivateKeyPem = pair.privateKey;
     licensePublicKeyPem = pair.publicKey;
   } else {
-    const derived = createPublicKey(createPrivateKey(licensePrivateKeyPem)).export({ type: 'spki', format: 'pem' });
-    if (derived !== licensePublicKeyPem) {
+    const privateKeyObj = createPrivateKey(licensePrivateKeyPem);
+    const publicKeyObj = createPublicKey(licensePublicKeyPem);
+    if (privateKeyObj.asymmetricKeyType !== 'ed25519' || publicKeyObj.asymmetricKeyType !== 'ed25519') {
+      throw new Error('License signing keys must be an Ed25519 keypair.');
+    }
+    const derived = createPublicKey(privateKeyObj).export({ type: 'spki', format: 'pem' }).toString();
+    const canonicalPub = publicKeyObj.export({ type: 'spki', format: 'pem' }).toString();
+    if (derived !== canonicalPub) {
       throw new Error('FRAMINO_LICENSE_PUBLIC_KEY_B64 does not match FRAMINO_LICENSE_PRIVATE_KEY_B64.');
     }
+    licensePublicKeyPem = canonicalPub;
   }
   const exposeDevAuthCode = env.FRAMINO_EXPOSE_DEV_AUTH_CODE === 'true' && paymentMode !== 'live';
 
   const dataDir = resolve(APP_ROOT, (env.FRAMINO_DATA_DIR ?? '.data').trim() || '.data');
-  const privateArtifactsDir = (env.FRAMINO_PRIVATE_ARTIFACTS_DIR ?? '').trim()
-    ? resolve(APP_ROOT, (env.FRAMINO_PRIVATE_ARTIFACTS_DIR ?? '').trim())
-    : '';
+  const privateArtifactsDir = rawPrivateDir ? resolve(APP_ROOT, rawPrivateDir) : '';
   if (privateArtifactsDir) {
     const publicDir = resolve(APP_ROOT, 'public');
     const distDir = resolve(APP_ROOT, 'dist');
@@ -232,7 +303,9 @@ export function loadConfig(env = process.env) {
     licensePublicKeyPem,
     licenseKeyFingerprint: keyFingerprint(licensePublicKeyPem),
     dataDir,
+    privateArtifactsStorage,
     privateArtifactsDir,
+    privateArtifactsS3,
     downloadTtlSeconds,
     ephemeralSecrets,
     exposeDevAuthCode,

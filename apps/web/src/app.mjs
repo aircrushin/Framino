@@ -15,10 +15,10 @@ import {
   verifyEmailChallenge,
 } from './commerce/auth.mjs';
 import {
+  checkPrivateArtifactAvailability,
   createSignedDownloadGrant,
   DistributionError,
   fulfillSignedDownload,
-  inspectPrivateArtifact,
 } from './commerce/distribution.mjs';
 import { handlePaymentWebhook, startCheckout } from './commerce/entitlements.mjs';
 import { PaymentError, signStripeWebhook } from './commerce/payment-adapter.mjs';
@@ -430,7 +430,12 @@ export function createWebApp(options = {}) {
         }
 
         if (method === 'GET' && pathname === '/api/commerce/status') {
-          const releaseCheck = inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
+          const releaseCheck = await checkPrivateArtifactAvailability({
+            config,
+            sku: 'launch-kit',
+            version: PRODUCTS['launch-kit'].currentVersion,
+            fetchImpl,
+          });
           const showcase = getShowcaseSummary();
           sendJson(res, 200, {
             paymentMode: config.paymentMode,
@@ -438,7 +443,10 @@ export function createWebApp(options = {}) {
             allowLivePayments: config.allowLivePayments,
             ephemeralSecrets: config.ephemeralSecrets,
             licenseKeyFingerprint: config.licenseKeyFingerprint,
-            privateArtifactsConfigured: Boolean(config.privateArtifactsDir),
+            privateArtifactsStorage: config.privateArtifactsStorage,
+            privateArtifactsConfigured: config.privateArtifactsStorage === 's3'
+              ? Boolean(config.privateArtifactsS3)
+              : Boolean(config.privateArtifactsDir),
             privateReleaseAvailable: releaseCheck.available,
             privateReleaseNote: releaseCheck.available ? 'ready' : releaseCheck.reason,
             products: {
@@ -795,21 +803,29 @@ export function createWebApp(options = {}) {
             if (e.status !== 'active') return false;
             return store.getOrder(e.orderId)?.mode === config.paymentMode;
           });
-          const releases = activeEntitlements.flatMap((ent) =>
-            ent.entitledVersions.map((version) => {
-              const inspected = inspectPrivateArtifact(config.privateArtifactsDir, ent.sku, version);
-              return {
-                sku: ent.sku,
-                version,
-                licenseId: ent.licenseId,
-                available: inspected.available,
-                reason: inspected.reason || null,
-                fileCount: inspected.files.length,
-                installCommand: `tar -xzf framino-${ent.sku}-${version}.tar.gz && openfilm skill add ./framino-${ent.sku}-${version}`,
-              };
-            })
+          const releaseChecks = await Promise.all(
+            activeEntitlements.flatMap((ent) =>
+              ent.entitledVersions.map(async (version) => {
+                const inspected = await checkPrivateArtifactAvailability({
+                  config,
+                  sku: ent.sku,
+                  version,
+                  fetchImpl,
+                });
+                return {
+                  sku: ent.sku,
+                  version,
+                  licenseId: ent.licenseId,
+                  storage: inspected.storage,
+                  available: inspected.available,
+                  reason: inspected.reason || null,
+                  fileCount: inspected.fileCount,
+                  installCommand: `tar -xzf framino-${ent.sku}-${version}.tar.gz -C <empty-dir> && node skills/framino-launch/install-kit.mjs <empty-dir>/framino-${ent.sku}-${version} --public-key <trusted-issuer.pem>`,
+                };
+              })
+            )
           );
-          sendJson(res, 200, { email: auth.email, releases });
+          sendJson(res, 200, { email: auth.email, releases: releaseChecks });
           return;
         }
 
@@ -822,12 +838,13 @@ export function createWebApp(options = {}) {
           const body = await readJsonBody(req);
           const sku = String(body.sku ?? 'launch-kit').trim();
           const version = String(body.version ?? PRODUCTS['launch-kit'].currentVersion).trim();
-          const grant = createSignedDownloadGrant({
+          const grant = await createSignedDownloadGrant({
             store,
             config,
             email: auth.email,
             sku,
             version,
+            fetchImpl,
           });
           sendJson(res, 200, grant);
           return;
@@ -835,7 +852,7 @@ export function createWebApp(options = {}) {
 
         if (method === 'GET' && pathname === '/api/distribution/download') {
           const token = url.searchParams.get('token') ?? '';
-          const bundle = fulfillSignedDownload({ store, config, token });
+          const bundle = await fulfillSignedDownload({ store, config, token, fetchImpl });
           applySecurityHeaders(res, { noStore: true });
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/gzip');
@@ -894,7 +911,15 @@ export function createWebApp(options = {}) {
         return;
       }
       if (pathname === '/account') {
-        sendHtml(res, 200, renderAccountPage({ config, store, searchParams: url.searchParams, signedInEmail }), { noStore: true });
+        const artifactCheck = signedInEmail
+          ? await checkPrivateArtifactAvailability({
+            config,
+            sku: 'launch-kit',
+            version: PRODUCTS['launch-kit'].currentVersion,
+            fetchImpl,
+          })
+          : null;
+        sendHtml(res, 200, renderAccountPage({ config, store, searchParams: url.searchParams, signedInEmail, artifactCheck }), { noStore: true });
         return;
       }
       if (pathname === '/launch') {

@@ -13,9 +13,15 @@ import { esc, renderLayout } from '../layout.mjs';
 
 /**
  * Render the buyer account, entitlements, Ed25519 license, and private download portal (/account).
- * @param {{ config: WebConfig, store: CommerceStore, searchParams: URLSearchParams, signedInEmail: string | null }} params
+ * @param {{
+ *   config: WebConfig,
+ *   store: CommerceStore,
+ *   searchParams: URLSearchParams,
+ *   signedInEmail: string | null,
+ *   artifactCheck?: { available: boolean, reason: string } | null,
+ * }} params
  */
-export function renderAccountPage({ config, store, searchParams, signedInEmail }) {
+export function renderAccountPage({ config, store, searchParams, signedInEmail, artifactCheck: providedArtifactCheck = null }) {
   const prefillEmail = (searchParams.get('email') ?? '').trim();
   const checkoutSuccess = searchParams.get('checkout') === 'success';
   const orderQuery = (searchParams.get('order') ?? '').trim();
@@ -52,7 +58,8 @@ export function renderAccountPage({ config, store, searchParams, signedInEmail }
   } else {
     const orders = store.listOrdersByEmail(signedInEmail);
     const entitlements = store.listEntitlementsByEmail(signedInEmail);
-    const artifactCheck = inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
+    const artifactCheck = providedArtifactCheck
+      ?? inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
 
     const entitlementRows = entitlements.length === 0
       ? `<div class="notice-box">No active Launch Kit entitlements found for <strong>${esc(signedInEmail)}</strong> yet. Entitlements activate only after a verified payment webhook. <a href="/pricing" style="text-decoration: underline;">Go to Pricing</a>.</div>`
@@ -75,7 +82,7 @@ export function renderAccountPage({ config, store, searchParams, signedInEmail }
             <button type="button" class="btn btn-primary" data-request-download data-sku="${esc(ent.sku)}" data-version="${esc(ent.purchasedVersion)}">Download private package (.tar.gz)</button>
             <a class="btn btn-secondary" href="/api/account/licenses/${encodeURIComponent(ent.licenseId)}" download="framino-license-${esc(ent.licenseId)}.json">Download offline license JSON</a>
           </div>` : ''}
-          ${active && !artifactCheck.available ? `<div class="notice-box is-warn" style="font-size: 13.5px;"><strong>Private storage note:</strong> ${esc(artifactCheck.reason)} Your entitlement and signed Ed25519 license are active; configure <code>FRAMINO_PRIVATE_ARTIFACTS_DIR</code> to serve the private archive.</div>` : ''}
+          ${active && !artifactCheck.available ? `<div class="notice-box is-warn" style="font-size: 13.5px;"><strong>Private storage note:</strong> ${esc(artifactCheck.reason)} Your entitlement and signed Ed25519 license are active; configure <code>FRAMINO_PRIVATE_ARTIFACTS_DIR</code> or remote S3/R2 storage to serve the private archive.</div>` : ''}
         </article>`;
       }).join('');
 
