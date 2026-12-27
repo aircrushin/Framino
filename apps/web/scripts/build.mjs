@@ -3,9 +3,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFile
 import { join, resolve } from 'node:path';
 import { APP_ROOT } from '../src/config.mjs';
 import { getMotionProtocol, renderComponentPreview } from '../src/catalog/protocol-consumer.mjs';
-import { getAllCatalogEntries, getCatalogStats } from '../src/catalog/skills-catalog.mjs';
+import { getAllCatalogEntries, getCatalogStats, getTemplateCatalogEntries } from '../src/catalog/skills-catalog.mjs';
 import { getShowcaseSummary } from '../src/catalog/showcase.mjs';
 import { renderOgCardSvg, renderRobotsTxt, renderSitemapXml } from '../src/growth/seo.mjs';
+import { COMPONENT_CATALOG, TEMPLATE_CATALOG } from '../../../skills/framino-launch/catalog.mjs';
 
 const PUBLIC_DIR = resolve(APP_ROOT, 'public');
 const DIST_PUBLIC = resolve(APP_ROOT, 'dist', 'public');
@@ -51,13 +52,36 @@ const requiredAssets = [
 ];
 for (const asset of requiredAssets) assertExists(asset);
 
-// 2. Verify shared motion protocol consumption and live free preview rendering
+// 2. Verify shared motion protocol consumption, authoritative catalog alignment, and live free preview rendering
 const protocol = getMotionProtocol();
 const stats = getCatalogStats();
+const webEntries = getAllCatalogEntries();
+const webTemplates = getTemplateCatalogEntries();
 if (stats.totalComponents !== 30 || stats.liveFreeCount !== 5 || stats.paidCatalogCount !== 25) {
   throw new Error(
     `Unexpected catalog counts: total=${stats.totalComponents}, free=${stats.liveFreeCount}, paid=${stats.paidCatalogCount}`
   );
+}
+const webBySlug = new Map(webEntries.map((entry) => [entry.slug, entry]));
+if (webBySlug.size !== COMPONENT_CATALOG.length) {
+  throw new Error(`Catalog size mismatch: web=${webBySlug.size}, authoritative=${COMPONENT_CATALOG.length}`);
+}
+for (const def of COMPONENT_CATALOG) {
+  const entry = webBySlug.get(def.id);
+  if (!entry) {
+    throw new Error(`Website catalog missing authoritative component slug: ${def.id}`);
+  }
+  if (
+    entry.category !== def.category ||
+    entry.access !== def.access ||
+    entry.duration !== def.duration ||
+    entry.aspectRatios.join(',') !== def.aspectRatios.join(',')
+  ) {
+    throw new Error(`Website catalog drifted on component: ${def.id}`);
+  }
+}
+if (webTemplates.length !== TEMPLATE_CATALOG.length) {
+  throw new Error(`Template catalog size mismatch: web=${webTemplates.length}, authoritative=${TEMPLATE_CATALOG.length}`);
 }
 for (const comp of protocol.components) {
   const preview = renderComponentPreview(comp.id, { aspectRatio: '16:9' });
@@ -67,7 +91,7 @@ for (const comp of protocol.components) {
 }
 
 // 3. Verify no paid component source code is present in public static assets
-const paidSlugs = new Set(getAllCatalogEntries().filter((e) => e.access === 'paid').map((e) => e.slug));
+const paidSlugs = new Set(webEntries.filter((e) => e.access === 'paid').map((e) => e.slug));
 const publicFiles = listFiles(PUBLIC_DIR);
 for (const rel of publicFiles) {
   const lower = rel.toLowerCase();
@@ -81,10 +105,17 @@ for (const rel of publicFiles) {
   }
 }
 
-// 4. Verify 10-slot showcase ledger
+// 4. Verify 10-slot showcase ledger and ensure every referenced component slug exists in the authoritative catalog
 const showcase = getShowcaseSummary();
 if (showcase.totalSlots !== 10 || showcase.publishedCount < 2) {
   throw new Error(`Showcase verification failed: published=${showcase.publishedCount}, total=${showcase.totalSlots}`);
+}
+for (const slot of showcase.entries) {
+  for (const slug of slot.componentsUsed) {
+    if (!webBySlug.has(slug)) {
+      throw new Error(`Showcase slot ${slot.id} references unknown component slug: ${slug}`);
+    }
+  }
 }
 
 // 5. Build dist/public for static CDN / Vercel serving

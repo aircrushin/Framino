@@ -21,14 +21,14 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null }) {
     <tr>
       <td class="mono" style="font-weight: 500; color: var(--forest);">${esc(spec.name)}</td>
       <td class="mono">${esc(spec.type)}</td>
-      <td class="mono">${esc(String(spec.defaultValue || '(empty)'))}</td>
+      <td class="mono">${esc(spec.defaultValue === '' ? '(empty)' : String(spec.defaultValue))}</td>
       <td>${esc(spec.constraints)}</td>
       <td>${esc(spec.description)}</td>
     </tr>`).join('');
 
   const liveControlsHtml = isLive
     ? entry.propSpecs
-      .filter((spec) => spec.type !== 'asset')
+      .filter((spec) => spec.type === 'text' || spec.type === 'color' || spec.type === 'number' || spec.type === 'enum' || spec.type === 'boolean')
       .map((spec) => `
         <div class="field-group">
           <label class="field-label" for="prop-${esc(spec.name)}">${esc(spec.name)} <span class="mono" style="color: var(--ink-muted); font-weight: 400;">(${esc(spec.type)})</span></label>
@@ -103,7 +103,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null }) {
         <ul class="check-list">
           <li>Delivered as a checksum-verified tar.gz containing a signed license certificate</li>
           <li>Signed Ed25519 offline license certificate included</li>
-          <li>Installs directly into OpenFilm via openfilm skill add</li>
+          <li>Installs offline after Ed25519 signature verification via install-kit.mjs</li>
         </ul>
         <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px;">
           <a class="btn btn-primary" href="/pricing">Get Launch Kit · $29</a>
