@@ -66,14 +66,14 @@ The machine reports Node `v22.16.0`, below the repository's declared `>=22.18` r
 ## Release gates (all must be demonstrated, not assumed)
 
 - [x] Codex and Claude Code produce real videos; preserve transcripts. (Verified in `docs/FRAMINO_2_AGENT_TRANSCRIPTS.md`: Claude Code on 2026-12-10 and `codex-cli 0.180.0` on 2026-12-27, both zero-paid-API 1080p MP4s verified by `ffprobe`.)
-- [ ] 30 tested original reusable components.
-- [ ] Five tested complete templates.
-- [ ] A complete promotional video without any model API, rendered and reviewed.
-- [ ] Generated project editable in Studio, save/reopen round-trip verified.
-- [ ] Local 1080p MP4 verified by ffprobe.
-- [ ] Paid calls blocked without budget and plan-bound user approval.
-- [ ] Actual showcase videos on website.
-- [ ] Payment, entitlement, private download and installation verified end to end.
-- [ ] First real paid users.
+- [ ] 30 tested original reusable components. (All 30 public component contracts and `@framino/web` catalog slugs are aligned and drift-guarded in `apps/web/test/catalog-alignment.test.mjs`; 5 free MIT components are live; the 25 paid renderers remain in the out-of-repo private pack `FRAMINO_LAUNCH_PACK`.)
+- [ ] Five tested complete templates. (1 free template live and all 5 template contracts + Ed25519 signed delivery pipeline verified in `apps/web/test/remote-release-hosting.test.mjs`; the 4 paid template renderers remain in the out-of-repo private pack.)
+- [x] A complete promotional video without any model API, rendered and reviewed. (9 real 1080p MP4 showcase films rendered locally at $0 model API spend via `openfilm render --fps 24` in `apps/web/public/media/`.)
+- [x] Generated project editable in Studio, save/reopen round-trip verified. (Studio native motion editing, project brand controls, 5-locale i18n, iframe sandbox hardening in `docs/FRAMINO_STUDIO_SANDBOX_REVIEW.md`, save/reopen round-trip, and `1920x1080` MP4 render verified in `packages/openfilm/studio/framino-motion.test.mjs`.)
+- [x] Local 1080p MP4 verified by ffprobe. (All 9 published showcase MP4s, Codex/Claude Code agent renders, and Studio render verified as 1080p H.264 `yuv420p` via `ffprobe`.)
+- [x] Paid calls blocked without budget and plan-bound user approval. (Verified fail-closed in `@framino/production` and `skills/framino-production/ledger.test.mjs`.)
+- [ ] Actual showcase videos on website. (9/10 verified 1080p MP4s published on `/` and `/showcase`; Slot 06 `atlast-feature-launch` remains `pending_render` pending verified external ATLAST product docs and UI captures.)
+- [ ] Payment, entitlement, private download and installation verified end to end. (Sandbox/contract E2E, PostgreSQL store + migrations, Resend/Postmark/Webhook email, unified local/S3-R2 SigV4 hosting with fail-closed Ed25519 verification, `package-release.mjs`, and `install-kit.mjs` commands verified in `@framino/web`; live production hosting/credentials, out-of-repo private pack upload, `gitleaks` audit, and live billing approval remain pending.)
+- [ ] First real paid users. (Blocked until all remaining gates complete and live billing kill-switch is explicitly approved.)
 
 Marketing: demonstrate LiveDrop, Sera, promptMinder, Framino and ATLAST using actual assets; publish finished films and a free component on social channels. First-month targets: 5,000 visitors, 500 free installs, 50 paying customers ($1,450 gross at $29), explicitly hypothetical. No paid release until verified.

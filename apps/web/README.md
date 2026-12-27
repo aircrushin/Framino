@@ -12,7 +12,7 @@ This application lives strictly inside `apps/web/` and consumes `skills/framino-
 | `/` | English-first landing page, real rendered 16:9 & 9:16 showcase videos, local workflow walkthrough, Free vs. Launch Kit ($29) overview |
 | `/skills` | Filterable & searchable 30-component Skills catalog (6 categories, Free MIT vs. Launch Kit paid access) |
 | `/skills/[slug]` | Component parameter inspector, deterministic `window.film.frame(t)` live preview for the 5 free components, copyable install instructions, gated spec view for the 25 Launch Kit components |
-| `/showcase` | Honest 10-slot showcase ledger: 2 verified local MP4 renders (`ffprobe` + SHA-256 checked) and 8 explicit `pending_render` slots |
+| `/showcase` | Honest 10-slot showcase ledger: 9 verified local 1080p MP4 renders (`ffprobe` + SHA-256 checked) and 1 explicit `pending_render` slot (Slot 06 ATLAST) |
 | `/pricing` | Launch tiers only: **Free ($0 MIT)** and **Launch Kit ($29 one-time)**, with Creator Kit ($39), Ads Kit ($49), All Access ($79/yr), and AI Credits clearly marked deferred and unpurchasable |
 | `/docs` | Step-by-step setup guide for Codex, Claude Code, Framino Studio, local 1080p `ffprobe` verification, offline Launch Kit installation, and BYOK spending guard |
 | `/launch` | Campaign landing & copy drafts with UTM builders for Product Hunt, Hacker News, X, and Reddit |
@@ -79,15 +79,20 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 | `FRAMINO_TRUSTED_PROXIES` | empty | No | Comma-separated proxy IPs or IPv4 CIDRs. `X-Forwarded-For` is ignored unless the TCP peer is in this list. |
 | `FRAMINO_LICENSE_PRIVATE_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded PKCS#8 Ed25519 private key PEM for signing perpetual offline license certificates |
 | `FRAMINO_LICENSE_PUBLIC_KEY_B64` | ephemeral Ed25519 | Yes | Base64-encoded SPKI Ed25519 public key PEM exposed at `/api/license/public-key` |
-| `FRAMINO_DATA_DIR` | `.data` | Optional (replace with DB in prod) | Single-process JSON store. On Vercel this does not enable checkout or sign-in; both stay disabled until a shared store exists. |
-| `FRAMINO_PRIVATE_ARTIFACTS_STORAGE` | `local` | Optional (`local` or `s3`) | Private release backend: mounted directory (`local`) or remote S3/Cloudflare R2 private bucket (`s3`) |
+| `FRAMINO_STORE_ADAPTER` | `auto` | Optional (`auto`, `json`, `postgres`) | Persistence backend (`auto` selects `postgres` when `DATABASE_URL` is set) |
+| `DATABASE_URL` | empty | Yes (multi-instance / Vercel) | PostgreSQL connection URL (`postgresql://...`); run `npm run db:migrate` before startup |
+| `FRAMINO_EMAIL_PROVIDER` | `auto` | Yes (`resend`, `postmark`, or `webhook`) | Transactional email adapter for passwordless login codes (`memory` is refused in `live` mode) |
+| `FRAMINO_EMAIL_FROM` | `Framino <noreply@framino.dev>` | Yes (in `live`) | Sender address for transactional verification emails |
+| `FRAMINO_DATA_DIR` | `.data` | Optional (local JSON mode) | Single-process JSON store directory when `DATABASE_URL` is unset. On Vercel, checkout and sign-in stay disabled unless `DATABASE_URL` is configured. |
+| `FRAMINO_PRIVATE_ARTIFACTS_STORAGE` | `auto` | Optional (`auto`, `local`, `s3`) | Private release backend: mounted directory (`local`) or remote S3/Cloudflare R2/MinIO private bucket (`s3`) |
 | `FRAMINO_PRIVATE_ARTIFACTS_DIR` | empty | Yes (when `local`) | Directory outside the public repository holding staged `<sku>/<version>/{SKILL.md,index.mjs,templates.mjs,studio-pages.json,components/*.mjs}`; `loadConfig()` rejects paths inside `apps/web/public` or `apps/web/dist` |
-| `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT` | empty | Yes (when `s3`) | Private S3 or Cloudflare R2 endpoint URL (`https://` required in live mode) |
-| `FRAMINO_PRIVATE_ARTIFACTS_BUCKET` | empty | Yes (when `s3`) | Locked-down private bucket storing Ed25519-signed `<prefix>/<sku>/<version>/{release.tar.gz,release.tar.gz.sig}` |
+| `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT` | empty | Yes (when `s3` with `region=auto`) | Private S3 or Cloudflare R2 endpoint URL (`https://` required in live mode) |
+| `FRAMINO_PRIVATE_ARTIFACTS_BUCKET` | empty | Yes (when `s3`) | Locked-down private bucket storing Ed25519-signed `<prefix>/<sku>/<version>/{release.tar.gz,release.tar.gz.sig}` or prefixed object trees |
 | `FRAMINO_PRIVATE_ARTIFACTS_REGION` | `auto` | Optional (when `s3`) | S3 region (`auto` for Cloudflare R2, or AWS region such as `us-east-1`) |
 | `FRAMINO_PRIVATE_ARTIFACTS_PREFIX` | `private-releases` | Optional (when `s3`) | Object key prefix inside the private bucket |
-| `FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID` | empty | Yes (when `s3`) | Read-only object-storage access key ID (`s3:GetObject` only) |
+| `FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID` | empty | Yes (when `s3`) | Read-only object-storage access key ID |
 | `FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY` | empty | Yes (when `s3`) | Read-only object-storage secret access key (never logged) |
+| `FRAMINO_PRIVATE_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64` | empty | Optional | Base64 SPKI Ed25519 public key PEM for remote release bundles or `RELEASE_MANIFEST.json` (defaults to `FRAMINO_LICENSE_PUBLIC_KEY_B64` for signed bundles) |
 | `FRAMINO_DOWNLOAD_TTL_SECONDS` | `300` | Optional (`30`–`3600`) | Expiry lifetime for short-lived HMAC-signed download grants |
 
 ## Security & Licensing Guarantees

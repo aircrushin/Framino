@@ -174,7 +174,7 @@ test('loadConfig validates Ed25519 key types and remote S3/R2 storage configurat
     FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY: 'secret-val',
   }), /https:\/\//);
 
-  // Live mode accepts valid https:// S3/R2 config without requiring a local FRAMINO_PRIVATE_ARTIFACTS_DIR.
+  // Live mode accepts valid https:// S3/R2 config + transactional email without requiring a local FRAMINO_PRIVATE_ARTIFACTS_DIR.
   const liveS3 = loadConfig({
     FRAMINO_PAYMENT_MODE: 'live',
     FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
@@ -184,6 +184,7 @@ test('loadConfig validates Ed25519 key types and remote S3/R2 storage configurat
     FRAMINO_SESSION_SECRET: randomBytes(24).toString('hex'),
     FRAMINO_LICENSE_PRIVATE_KEY_B64: Buffer.from(ed.privateKey).toString('base64'),
     FRAMINO_LICENSE_PUBLIC_KEY_B64: Buffer.from(ed.publicKey).toString('base64'),
+    RESEND_API_KEY: 're_live_fixture',
     FRAMINO_PRIVATE_ARTIFACTS_STORAGE: 's3',
     FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT: 'https://r2.example.invalid',
     FRAMINO_PRIVATE_ARTIFACTS_BUCKET: 'framino-private-kits',

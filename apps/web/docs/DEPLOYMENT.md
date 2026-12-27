@@ -1,15 +1,21 @@
 # Framino 2.0 Web, Commerce & Private Release Hosting Guide
 
-This guide covers local sandbox verification, staging/preview deployment, private Launch Kit packaging and Ed25519 signing, controlled remote hosting (S3 / Cloudflare R2 or external mounted volume), and the exact prerequisites required before enabling live payments for `@framino/web`.
+This guide covers local sandbox verification, staging/preview deployment, production infrastructure adapters (PostgreSQL, transactional email, and unified local/S3-R2 private artifact storage), private Launch Kit packaging and Ed25519 signing, and the exact prerequisites required before enabling live payments for `@framino/web`.
 
-> **Safety Rule:** Do **not** deploy Production or activate live charging until all 10 release gates in `docs/FRAMINO_2_LAUNCH.md` are verified and explicitly approved. Never commit paid Launch Kit source files, Ed25519 private keys, or storage credentials to the public repository.
+> **Safety Rule:** Do **not** activate live charging (`FRAMINO_PAYMENT_MODE=live` / `FRAMINO_ALLOW_LIVE_PAYMENTS=true`) until all 10 release gates in `docs/FRAMINO_2_LAUNCH.md` are verified and explicitly approved. Never commit paid Launch Kit source files, Ed25519 private keys, or storage credentials to the public repository.
 
 ---
 
 ## 1. Local Sandbox Setup & Full E2E QA
 
+By default, `@framino/web` runs with zero external infrastructure dependencies:
+- **Store**: local atomic JSON `CommerceStore` (`FRAMINO_DATA_DIR=.data`)
+- **Email**: safe in-memory outbox (`FRAMINO_EMAIL_PROVIDER=memory`)
+- **Private artifacts**: controlled local directory (`FRAMINO_PRIVATE_ARTIFACTS_DIR`)
+- **Payments**: `FRAMINO_PAYMENT_MODE=disabled`, `FRAMINO_ALLOW_LIVE_PAYMENTS=false`
+
 ### 1.1 Generate Persistent Secrets & Ed25519 Release Signing Keypair
-Generate a 32-byte session secret and an Ed25519 keypair used to sign both buyer offline licenses (`framino-license.json`), download checksum manifests (`CHECKSUMS.sig`), and remote release bundles (`release.tar.gz.sig`):
+Generate a 32-byte session secret and an Ed25519 keypair used to sign buyer offline licenses (`framino-license.json`), download checksum manifests (`CHECKSUMS.sig`), and remote release bundles (`release.tar.gz.sig`):
 
 ```bash
 node -e "console.log('FRAMINO_SESSION_SECRET=' + require('node:crypto').randomBytes(32).toString('hex'))"
@@ -30,7 +36,7 @@ console.log('FRAMINO_LICENSE_PUBLIC_KEY_B64=' + Buffer.from(publicKey).toString(
 Store the private key exclusively in your secrets manager (never in Git, `apps/web/public/`, or `apps/web/dist/`). Publish or save the SPKI public PEM (`issuer.pem`) through an independent trusted channel (the `/account` portal and `/api/license/public-key`).
 
 ### 1.2 Stage the Private Launch Kit Outside the Checkout
-Paid Launch Kit files (25 paid motion components + 4 paid commercial templates) must **never** live inside the public Git repository or inside `apps/web/public/`.
+Paid Launch Kit files (25 paid motion components + 4 paid commercial templates) must **never** live inside the public Git repository or inside `apps/web/public/` or `apps/web/dist/`.
 
 From the repository root, run `stage-kit.mjs` pointing at the maintainer-controlled private pack entry file and a fresh destination **outside** the checkout:
 
@@ -59,13 +65,14 @@ node skills/framino-launch/stage-kit.mjs \
         cta.mjs
 ```
 
-At download time, `@framino/web` inspects this release (blocking symlinks, reserved filenames, and path traversal), embeds `framino-license.json` (Ed25519-signed for that buyer) and `OFFLINE_RIGHTS.txt`, computes `CHECKSUMS.sha256` over all files, signs `CHECKSUMS.sha256` with Ed25519 into `CHECKSUMS.sig`, and streams `framino-launch-kit-1.0.0.tar.gz`.
+At download time, `@framino/web` inspects this release (blocking symlinks, reserved generated filenames, and path traversal), embeds `framino-license.json` (Ed25519-signed for that buyer) and `OFFLINE_RIGHTS.txt`, computes `CHECKSUMS.sha256` over all files, signs `CHECKSUMS.sha256` with Ed25519 into `CHECKSUMS.sig`, and streams `framino-launch-kit-1.0.0.tar.gz`.
 
 ### 1.3 Run Locally in Sandbox Mode
 ```bash
 cd apps/web
 FRAMINO_PAYMENT_MODE=test \
 FRAMINO_PAYMENT_PROVIDER=sandbox \
+FRAMINO_EXPOSE_DEV_AUTH_CODE=true \
 FRAMINO_PRIVATE_ARTIFACTS_DIR=/var/lib/framino-private-releases \
 npm run dev
 ```
@@ -83,14 +90,57 @@ Verify:
 
 ---
 
-## 2. Private Package Release Runbook (Packaging, Ed25519 Signing & Remote Controlled Hosting)
+## 2. Production Infrastructure Adapters
 
-`@framino/web` supports two controlled storage backends for private Launch Kit releases (`FRAMINO_PRIVATE_ARTIFACTS_STORAGE`):
+All three production adapters are built into `@framino/web` with zero extra npm runtime dependencies and are activated purely via environment variables.
+
+### 2.1 Shared PostgreSQL Store (`DATABASE_URL`)
+Multi-instance and serverless hosts (Vercel, Fly.io, Cloud Run, Kubernetes) **must** use PostgreSQL rather than local JSON files.
+
+- **Adapter selection**: `FRAMINO_STORE_ADAPTER=auto` (default) automatically selects `PostgresCommerceStore` (`src/commerce/postgres-store.mjs`) when `DATABASE_URL` or `FRAMINO_DATABASE_URL` is set, and falls back to JSON `CommerceStore` otherwise. Set `FRAMINO_STORE_ADAPTER=postgres` to require PostgreSQL explicitly.
+- **Driver**: automatically uses `pg.Pool` if `pg` is installed in the deployment environment, and falls back to the built-in zero-dependency PostgreSQL Wire Protocol v3 client (`src/commerce/pg-wire.mjs`, supporting TLS `sslmode`, SCRAM-SHA-256, MD5, cleartext auth, and parameterized extended queries).
+- **Migration**: apply `apps/web/migrations/001_commerce_schema.sql` before serving live traffic:
+
+```bash
+cd apps/web
+DATABASE_URL="postgresql://user:pass@host:5432/framino?sslmode=require" npm run db:migrate
+```
+
+Schema tables provisioned by `001_commerce_schema.sql`:
+- `framino_orders` (unique `idempotency_key`, indexed `buyer_email`, provider session/payment/charge refs)
+- `framino_webhook_events` (unique `(provider, event_id)` deduplication)
+- `framino_pending_reversals` (early refund/dispute barrier preventing delayed paid grants)
+- `framino_entitlements` (unique `order_id`, unique `license_id`, active/revoked status)
+- `framino_licenses` (immutable Ed25519 offline certificates)
+- `framino_sessions` & `framino_auth_challenges` (single-use login codes, rate-limit windows, failure lockouts)
+- `framino_audit_log` & `framino_schema_migrations`
+
+Environment variables:
+- `DATABASE_URL` (or `FRAMINO_DATABASE_URL`): `postgresql://...` connection string (Neon, Supabase, RDS, or self-hosted Postgres)
+- `FRAMINO_STORE_ADAPTER`: `auto` | `json` | `postgres`
+- `FRAMINO_PG_SSL_MODE`: optional override (`disable` | `prefer` | `require` | `verify-ca` | `verify-full`)
+- `FRAMINO_PG_AUTO_MIGRATE`: `false` (recommended in production; run `npm run db:migrate` during deploy)
+
+### 2.2 Transactional Email Delivery (Passwordless Login Codes)
+In `live` mode, `loadConfig()` refuses startup if `FRAMINO_EMAIL_PROVIDER` resolves to `memory`, and `devPreviewCode` is never returned in HTTP responses.
+
+Supported providers (`src/commerce/email-adapter.mjs`):
+- **`resend`**: set `RESEND_API_KEY` and `FRAMINO_EMAIL_FROM` (e.g. `Framino <noreply@framino.dev>`).
+- **`postmark`**: set `POSTMARK_SERVER_TOKEN` and `FRAMINO_EMAIL_FROM`.
+- **`webhook`** (custom SMTP-HTTP relay): set `FRAMINO_EMAIL_WEBHOOK_URL`, `FRAMINO_EMAIL_FROM`, and optionally `FRAMINO_EMAIL_WEBHOOK_SECRET` (signs `X-Framino-Email-Signature: t=<unix>,v1=<hmac-sha256>`) and/or `FRAMINO_EMAIL_WEBHOOK_BEARER_TOKEN`.
+- **`memory`**: default in `disabled`/`test` mode when no email credentials are set; stores deliveries in memory for local QA/tests without logging verification codes.
+
+If upstream email delivery fails, `/api/auth/request-code` burns the undelivered challenge and returns `502 email_delivery_failed`.
+
+### 2.3 Unified Private Artifact Storage (`local` or `s3`)
+`@framino/web` uses one unified storage adapter (`src/commerce/artifact-storage.mjs`) configured by `FRAMINO_PRIVATE_ARTIFACTS_*` environment variables:
 
 - **Option A (`local`)**: an external read-only private volume mounted at `FRAMINO_PRIVATE_ARTIFACTS_DIR` (Docker, VPS, Fly.io volume, Railway volume, Kubernetes PVC).
-- **Option B (`s3`)**: a private S3-compatible object storage bucket (AWS S3 or Cloudflare R2) authenticated via zero-dependency AWS Signature Version 4 and verified end-to-end with Ed25519.
+- **Option B (`s3`)**: a private S3-compatible object storage bucket (AWS S3, Cloudflare R2, or MinIO) authenticated via zero-dependency AWS Signature Version 4 (`redirect: 'error'`), supporting both:
+  1. **Ed25519-signed release bundles** (`<prefix>/<sku>/<version>/{release.tar.gz,release.tar.gz.sig}` produced by `skills/framino-launch/package-release.mjs`, verified fail-closed before decompression).
+  2. **Prefixed object trees** (`<prefix>/<sku>/<version>/*` with `x-amz-meta-sha256` checks and optional Ed25519 `RELEASE_MANIFEST.json` + `RELEASE_MANIFEST.sig` verification).
 
-### 2.1 Option A — External Mounted Private Volume (`local`)
+#### Option A — External Mounted Private Volume (`local`)
 1. Run `stage-kit.mjs` into an empty staging directory outside the repository.
 2. Sync `<staging-root>/launch-kit/1.0.0/` onto the host's encrypted private volume (for example `/var/lib/framino-private-releases/launch-kit/1.0.0/`), mounted read-only (`ro`) into the `@framino/web` container.
 3. Set environment variables:
@@ -100,13 +150,12 @@ Verify:
    ```
 4. Confirm `GET /api/commerce/status` reports `"privateArtifactsStorage": "local"` and `"privateReleaseAvailable": true`.
 
-### 2.2 Option B — Remote Controlled S3 / Cloudflare R2 Private Bucket (`s3`)
+#### Option B — Remote Controlled S3 / Cloudflare R2 Private Bucket (`s3`)
 
-#### Step 1: Package and Ed25519-sign the staged release
+**Step 1: Package and Ed25519-sign the staged release**
 Run `package-release.mjs` on the staged directory created in §1.2. It enforces strict Launch Kit completeness (all 10 files, 25 paid components, 4 paid templates), builds a deterministic `release.tar.gz`, computes `release.sha256`, and signs `release.tar.gz` with your Ed25519 private key:
 
 ```bash
-# Sign using the same Ed25519 key configured in FRAMINO_LICENSE_PRIVATE_KEY_B64:
 node skills/framino-launch/package-release.mjs \
   /var/lib/framino-private-releases/launch-kit/1.0.0 \
   /var/lib/framino-release-bundles/launch-kit-1.0.0 \
@@ -121,7 +170,7 @@ This produces four files outside the checkout:
 - `release.sha256` — SHA-256 checksum record
 - `release-meta.json` — non-secret inventory (`fileCount`, `bytes`, `sha256`, `keyFingerprint`, per-file hashes)
 
-#### Step 2: Verify the packaged bundle offline before uploading
+**Step 2: Verify the packaged bundle offline before uploading**
 ```bash
 node skills/framino-launch/package-release.mjs \
   --verify /var/lib/framino-release-bundles/launch-kit-1.0.0 \
@@ -130,38 +179,30 @@ node skills/framino-launch/package-release.mjs \
   --version 1.0.0
 ```
 
-#### Step 3: Provision a locked-down private bucket
+**Step 3: Provision a locked-down private bucket**
 - **Block all public access** (no public bucket policy, no R2 custom public domain, no `r2.dev` subdomain).
-- Create a dedicated **read-only** credential for `@framino/web` scoped solely to `s3:GetObject` (which also permits `HEAD`) on `arn:aws:s3:::<bucket>/private-releases/*` (or the equivalent Cloudflare R2 Object Read-Only token restricted to that single bucket).
+- Create a dedicated **read-only** credential for `@framino/web` scoped solely to `s3:GetObject` (which also permits `HEAD`) on `arn:aws:s3:::<bucket>/private-releases/*` (add `s3:ListBucket` on the prefix only if using the prefixed object-tree layout).
 - Use a separate short-lived write credential only from the maintainer release environment to upload new versions.
 
-#### Step 4: Upload the signed release artifacts
-**AWS S3 example:**
+**Step 4: Upload the signed release artifacts**
 ```bash
+# AWS S3 example:
 BUNDLE=/var/lib/framino-release-bundles/launch-kit-1.0.0
 DEST=s3://<private-bucket>/private-releases/launch-kit/1.0.0
 
-aws s3 cp "$BUNDLE/release.tar.gz" "$DEST/release.tar.gz" \
-  --content-type application/gzip \
-  --metadata file-count=10
-aws s3 cp "$BUNDLE/release.tar.gz.sig" "$DEST/release.tar.gz.sig" \
-  --content-type text/plain
-aws s3 cp "$BUNDLE/release.sha256" "$DEST/release.sha256" \
-  --content-type text/plain
-```
+aws s3 cp "$BUNDLE/release.tar.gz" "$DEST/release.tar.gz" --content-type application/gzip --metadata file-count=10
+aws s3 cp "$BUNDLE/release.tar.gz.sig" "$DEST/release.tar.gz.sig" --content-type text/plain
+aws s3 cp "$BUNDLE/release.sha256" "$DEST/release.sha256" --content-type text/plain
 
-**Cloudflare R2 example (Wrangler):**
-```bash
-BUNDLE=/var/lib/framino-release-bundles/launch-kit-1.0.0
+# Cloudflare R2 example (Wrangler):
 BUCKET=<private-r2-bucket>
 PREFIX=private-releases/launch-kit/1.0.0
-
 wrangler r2 object put "$BUCKET/$PREFIX/release.tar.gz" --file "$BUNDLE/release.tar.gz" --content-type application/gzip
 wrangler r2 object put "$BUCKET/$PREFIX/release.tar.gz.sig" --file "$BUNDLE/release.tar.gz.sig" --content-type text/plain
 wrangler r2 object put "$BUCKET/$PREFIX/release.sha256" --file "$BUNDLE/release.sha256" --content-type text/plain
 ```
 
-#### Step 5: Configure `@framino/web` runtime environment
+**Step 5: Configure `@framino/web` runtime environment**
 ```env
 FRAMINO_PRIVATE_ARTIFACTS_STORAGE=s3
 FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
@@ -171,18 +212,20 @@ FRAMINO_PRIVATE_ARTIFACTS_PREFIX=private-releases
 FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID=<read-only-access-key-id>
 FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY=<read-only-secret-access-key>
 FRAMINO_PRIVATE_ARTIFACTS_FORCE_PATH_STYLE=true
+# Optional: separate Ed25519 SPKI public key (base64 PEM) for verifying remote release bundles or RELEASE_MANIFEST.json
+FRAMINO_PRIVATE_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64=
 ```
 
-(For AWS S3, set `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT=https://s3.<region>.amazonaws.com` and `FRAMINO_PRIVATE_ARTIFACTS_REGION=<region>`.)
+(For AWS S3, set `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT=https://s3.<region>.amazonaws.com` and `FRAMINO_PRIVATE_ARTIFACTS_REGION=<region>`. Live mode rejects any non-`https://` endpoint.)
 
 At download time, `@framino/web`:
 1. Verifies the buyer's short-lived HMAC download grant and live server-side entitlement (catching revocations/refunds).
-2. Fetches `release.tar.gz` and `release.tar.gz.sig` from the private bucket using AWS Signature Version 4 (`redirect: 'error'`).
-3. Verifies the Ed25519 signature of `release.tar.gz` against `FRAMINO_LICENSE_PUBLIC_KEY_B64` **before** decompressing (tampered bucket objects fail closed with `503 artifact_signature_invalid`).
-4. Extracts and validates every entry in memory (enforcing 50 MiB decompression cap, regular-file-only tar entries, zero symlinks, zero path traversal).
+2. Fetches `release.tar.gz` and `release.tar.gz.sig` from the private bucket using AWS Signature Version 4 (`redirect: 'error'`), or falls back to the prefixed object-tree layout if no bundle object exists.
+3. Verifies the Ed25519 signature of `release.tar.gz` **before** decompressing (tampered bucket objects fail closed with `503 artifact_signature_invalid`).
+4. Enforces 50 MiB decompression cap, regular-file-only tar entries, zero symlinks, zero path traversal, Windows device-name/case-collision guards, POSIX ustar 99-byte path limits, and reserved-filename blocking (`CHECKSUMS.sha256`, `CHECKSUMS.sig`, `framino-license.json`, `OFFLINE_RIGHTS.txt`).
 5. Embeds the buyer's signed `framino-license.json`, `OFFLINE_RIGHTS.txt`, `CHECKSUMS.sha256`, and Ed25519 `CHECKSUMS.sig`, and streams `framino-launch-kit-1.0.0.tar.gz`.
 
-### 2.3 Buyer Offline Verification & CLI / Studio Installation
+### 2.4 Buyer Offline Verification & CLI / Studio Installation
 After downloading `framino-launch-kit-1.0.0.tar.gz` and saving the account's Ed25519 public key as `issuer.pem` (obtained separately from `/account`, never from inside the archive):
 
 ```bash
@@ -198,13 +241,13 @@ node skills/framino-launch/launch.mjs templates
 
 ## 3. Staging / Preview Deployment (Vercel)
 
-Vercel runs more than one instance, and `CommerceStore` keeps a single in-memory snapshot of a JSON file. Setting `FRAMINO_DATA_DIR` does not make that safe: one instance can miss a code or payment the other accepted, and two instances can overwrite the file. While `VERCEL` is set, `loadConfig()` forces `FRAMINO_PAYMENT_MODE=disabled`. `POST /api/auth/request-code` and `POST /api/auth/verify-code` return `503` with `auth_unavailable`, and `POST /api/webhooks/*` returns `503` with `webhooks_unavailable` before any commerce state is written, so a provider can retry after the store is shared. Public pages still render. Turn commerce on only after the store is replaced with one that is safe across instances, or run the app on a single host.
+Without `DATABASE_URL`, `VERCEL=1` forces `FRAMINO_PAYMENT_MODE=disabled` and disables `/api/auth/*` and `/api/webhooks/*` (`503`) so multi-instance serverless workers can never diverge on local JSON files. Once `DATABASE_URL` is configured (PostgreSQL store adapter active), Vercel instances share commerce state safely.
 
 - **Root Directory**: `apps/web`
 - **Framework Preset**: `Other` (`"framework": null` in `vercel.json`)
 - **Build Command**: `node scripts/build.mjs`
 - **Output Directory**: `dist/public`
-- **Rewrites**: All dynamic HTML, SEO, OG, and `/api/*` routes rewrite to `/api/index.mjs`; static assets (`/styles/*`, `/js/*`, `/fonts/*`, `/media/*`, `/brand/*`) serve directly from `dist/public`.
+- **Rewrites**: Dynamic HTML, SEO, OG, and `/api/*` routes rewrite to `/api/index.mjs`; static assets (`/styles/*`, `/js/*`, `/fonts/*`, `/media/*`, `/brand/*`) serve directly from `dist/public`.
 
 ### Provider Webhook Endpoint Paths
 - **Stripe**: `POST https://<domain>/api/webhooks/stripe` (events: `checkout.session.completed`, `charge.refunded`, `charge.dispute.created`)
@@ -212,16 +255,15 @@ Vercel runs more than one instance, and `CommerceStore` keeps a single in-memory
 
 ---
 
-## 4. Production Readiness Prerequisites (Required Before Live Billing)
+## 4. Production Readiness Checklist Before Live Billing
 
-Before enabling real live payments (`FRAMINO_PAYMENT_MODE=live`):
-
-1. **Durable Database Adapter**: Swap `CommerceStore` behind its existing method interface to managed Postgres (Neon / Supabase / RDS), **or** deploy `@framino/web` (`node src/server.mjs`) on a persistent single-instance host / container with a mounted durable volume for `FRAMINO_DATA_DIR` and encrypted daily backups. Set `FRAMINO_TRUSTED_PROXIES` if running behind a reverse proxy.
-2. **Private Artifact Storage**: Stage and upload `launch-kit@1.0.0` via Option A (`FRAMINO_PRIVATE_ARTIFACTS_DIR`) or Option B (`FRAMINO_PRIVATE_ARTIFACTS_STORAGE=s3` with S3/R2) following §2 above, and confirm `GET /api/commerce/status` returns `privateReleaseAvailable: true`.
-3. **Transactional Email Delivery**: In `live` mode, `createEmailChallenge()` intentionally suppresses `devPreviewCode` from HTTP responses. Wire a transactional email provider (Postmark / Resend / SES) in `src/commerce/auth.mjs` to email the 6-digit login code before opening `/account` to live buyers.
-4. **Live Payment Account & Keys**: Provision verified Stripe or Lemon Squeezy live credentials, configure the production webhook URL, verify signature validation against live webhook signing secrets, and confirm the $29 Launch Kit SKU.
-5. **All 10 Release Gates Verified**: Complete every checkbox in `apps/web/docs/RELEASE_CHECKLIST.md`.
-6. **Explicit Flip of Kill-Switch**: Only after steps 1–5 pass and maintainers approve, set:
+1. **Database**: Provision managed PostgreSQL (`DATABASE_URL`) and run `npm run db:migrate` (`001_commerce_schema.sql`).
+2. **Email**: Configure `RESEND_API_KEY`, `POSTMARK_SERVER_TOKEN`, or `FRAMINO_EMAIL_WEBHOOK_URL` plus `FRAMINO_EMAIL_FROM`.
+3. **Private Artifacts**: Stage, sign (`package-release.mjs`), and upload the verified Launch Kit v1.0.0 release to private S3/R2 (`FRAMINO_PRIVATE_ARTIFACTS_*`) or a mounted private volume (`FRAMINO_PRIVATE_ARTIFACTS_DIR`) outside Git, and confirm `GET /api/commerce/status` returns `privateReleaseAvailable: true`.
+4. **Keys & Secrets**: Set persistent `FRAMINO_SESSION_SECRET` (32+ bytes), `FRAMINO_LICENSE_PRIVATE_KEY_B64`, `FRAMINO_LICENSE_PUBLIC_KEY_B64`, and `FRAMINO_TRUSTED_PROXIES` (if behind a reverse proxy).
+5. **Live Payment Credentials**: Configure verified Stripe or Lemon Squeezy live keys and webhook signing secret.
+6. **All 10 Release Gates & Secret Audit Verified**: Confirm every gate in `apps/web/docs/RELEASE_CHECKLIST.md` and run `gitleaks` / `node scripts/audit-public.mjs`.
+7. **Explicit Flip of Kill-Switch**: Only after steps 1–6 pass and maintainers approve, set:
    - `FRAMINO_PAYMENT_MODE=live`
    - `FRAMINO_ALLOW_LIVE_PAYMENTS=true`
    - `FRAMINO_PAYMENT_PROVIDER=stripe` (or `lemonsqueezy`)
@@ -230,6 +272,6 @@ Before enabling real live payments (`FRAMINO_PAYMENT_MODE=live`):
 
 ## 5. Emergency Kill-Switch & Rollback
 
-- **Pause new purchases immediately**: set `FRAMINO_PAYMENT_MODE=disabled` and redeploy/restart. Leaving `FRAMINO_PAYMENT_MODE=live` while setting only `FRAMINO_ALLOW_LIVE_PAYMENTS=false` makes `loadConfig()` refuse startup. Disabled mode rejects checkout with `503 payments_disabled`, while public docs, showcase, and existing buyer accounts remain online.
-- **Revoke a refunded/disputed order**: issue the refund in Stripe or Lemon Squeezy; the signed `charge.refunded` / `order_refunded` webhook marks the entitlement `revoked` and invalidates outstanding download grants.
+- **Pause new purchases immediately**: set `FRAMINO_PAYMENT_MODE=disabled` and redeploy/restart. Leaving `FRAMINO_PAYMENT_MODE=live` while setting `FRAMINO_ALLOW_LIVE_PAYMENTS=false` causes `loadConfig()` to refuse startup (fail closed).
+- **Revoke a refunded/disputed order**: issue the refund in Stripe or Lemon Squeezy; the signed webhook marks the entitlement `revoked` and invalidates outstanding download grants.
 - **Perpetual offline continuity**: buyers who already downloaded their purchased version retain full offline usage via `framino-license.json` with zero runtime dependency on the web server.

@@ -137,6 +137,15 @@ export function getMotionProtocol() {
 }
 
 /**
+ * Read-only canonical metadata catalog (all 30 components from skills/framino-launch/catalog.mjs).
+ * Contains ONLY public schemas and defaults — zero paid rendering implementation.
+ * @returns {readonly MotionComponentDefinition[]}
+ */
+export function getFullComponentCatalog() {
+  return getMotionProtocol().catalog;
+}
+
+/**
  * Format a schema default value into a displayable primitive for documentation tables and inputs.
  * @param {unknown} value
  * @returns {string | number | boolean}

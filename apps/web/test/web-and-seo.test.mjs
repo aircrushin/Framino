@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { APP_ROOT, loadConfig } from '../src/config.mjs';
 import { createWebApp } from '../src/app.mjs';
 import { getMotionProtocol, renderComponentPreview } from '../src/catalog/protocol-consumer.mjs';
-import { getCatalogStats } from '../src/catalog/skills-catalog.mjs';
+import { getAllCatalogEntries, getCatalogStats } from '../src/catalog/skills-catalog.mjs';
 import { getShowcaseSummary } from '../src/catalog/showcase.mjs';
 
 /** @param {Record<string, string>} [envOverrides] */
@@ -69,17 +69,24 @@ test('shared motion protocol consumer exposes 5 free live components and 30 cata
   }
 });
 
-test('showcase ledger verifies real MP4 renders on disk and separates pending_render slots transparently', () => {
+test('showcase ledger verifies real MP4 renders on disk, aligns canonical component IDs, and separates pending_render slots transparently', () => {
   const summary = getShowcaseSummary();
+  const canonicalSlugs = new Set(getAllCatalogEntries().map((e) => e.slug));
   assert.equal(summary.totalSlots, 10);
-  assert.equal(summary.publishedCount, 2);
-  assert.equal(summary.pendingCount, 8);
+  assert.equal(summary.publishedCount, 9);
+  assert.equal(summary.pendingCount, 1);
+  for (const entry of summary.entries) {
+    for (const slug of entry.componentsUsed) {
+      assert.ok(canonicalSlugs.has(slug), `Slot ${entry.slot} uses non-canonical component slug: ${slug}`);
+    }
+  }
   for (const entry of summary.published) {
     assert.equal(entry.status, 'published');
     assert.ok(entry.verifiedMedia);
     assert.ok(entry.verifiedMedia.bytes > 100_000);
     assert.match(entry.verifiedMedia.sha256, /^[0-9a-f]{64}$/);
     assert.ok(entry.videoPath?.endsWith('.mp4'));
+    assert.ok(entry.posterPath?.endsWith('-poster.jpg'));
   }
   for (const entry of summary.pending) {
     assert.equal(entry.status, 'pending_render');
@@ -93,11 +100,12 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
   try {
     const checks = [
       { path: '/', titleIncludes: 'From idea to film', jsonLdType: 'SoftwareApplication', mustContain: ['Framino', '/pricing', '/skills', '/showcase', '/docs'] },
-      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'command-palette-demo'] },
+      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'command-palette-demo', 'code-snippet-reveal', 'bar-chart-race'] },
       { path: '/skills?category=typography&access=free&q=title', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal'] },
       { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview'] },
       { path: '/skills/command-palette-demo', titleIncludes: 'Command Palette Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
-      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'Pending real render'] },
+      { path: '/skills/code-snippet-reveal', titleIncludes: 'Code Snippet Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
+      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'livedrop-product-launch.mp4', 'sera-product-walkthrough.mp4', 'promptminder-changelog-reel.mp4', 'developer-cli-launch-spot.mp4', 'mobile-vertical-onboarding.mp4', 'metrics-milestone-update.mp4', 'mixed-media-byok-commercial.mp4', 'Pending real render'] },
       { path: '/pricing', titleIncludes: 'Pricing', jsonLdType: 'Product', mustContain: ['$29', 'Launch Kit', 'Creator Kit', 'Ads Kit', 'All Access'] },
       { path: '/docs', titleIncludes: 'Documentation', jsonLdType: 'HowTo', mustContain: ['Codex', 'Claude Code', 'openfilm'] },
       { path: '/launch', titleIncludes: 'Launch', jsonLdType: 'BreadcrumbList', mustContain: ['Product Hunt', 'Hacker News', 'utm_source='] },
@@ -172,10 +180,12 @@ test('SEO endpoints (robots.txt, sitemap.xml, Open Graph SVGs) and preview/stati
     assert.match(previewHtml, /Launch Demo/);
 
     // Paid component preview MUST return 403 and never expose source
-    const previewPaid = await fetch(`${srv.baseUrl}/api/skills/command-palette-demo/preview`);
-    assert.equal(previewPaid.status, 403);
-    const paidBody = await previewPaid.json();
-    assert.equal(paidBody.code, 'paid_component_private');
+    for (const paidSlug of ['command-palette-demo', 'code-snippet-reveal']) {
+      const previewPaid = await fetch(`${srv.baseUrl}/api/skills/${paidSlug}/preview`);
+      assert.equal(previewPaid.status, 403);
+      const paidBody = await previewPaid.json();
+      assert.equal(paidBody.code, 'paid_component_private');
+    }
 
     // Byte-range streaming for real MP4 showcase
     const rangeRes = await fetch(`${srv.baseUrl}/media/framino-launch-16x9.mp4`, {

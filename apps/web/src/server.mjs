@@ -52,6 +52,7 @@ server.listen(config.port, config.host, () => {
   console.log(
     `[framino/web] listening on http://${config.host}:${config.port} ` +
     `(public=${config.publicUrl}, paymentMode=${config.paymentMode}, provider=${config.paymentProvider}, ` +
+    `store=${app.store.adapterName}, email=${app.emailSender.provider}, storage=${app.artifactStorage.mode}, ` +
     `showcase=${showcase.publishedCount}/${showcase.totalSlots}, key=${config.licenseKeyFingerprint})`
   );
   if (config.ephemeralSecrets) {
@@ -62,7 +63,13 @@ server.listen(config.port, config.host, () => {
 /** @param {string} signal */
 function shutdown(signal) {
   console.log(`[framino/web] received ${signal}, shutting down...`);
-  server.close(() => process.exit(0));
+  server.close(async () => {
+    try {
+      await app.store.close?.();
+    } finally {
+      process.exit(0);
+    }
+  });
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

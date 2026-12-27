@@ -105,16 +105,22 @@ for (const rel of publicFiles) {
   }
 }
 
-// 4. Verify 10-slot showcase ledger and ensure every referenced component slug exists in the authoritative catalog
+// 4. Verify 10-slot showcase ledger, canonical component ID alignment, and published media on disk
 const showcase = getShowcaseSummary();
-if (showcase.totalSlots !== 10 || showcase.publishedCount < 2) {
+if (showcase.totalSlots !== 10 || showcase.publishedCount < 9) {
   throw new Error(`Showcase verification failed: published=${showcase.publishedCount}, total=${showcase.totalSlots}`);
 }
-for (const slot of showcase.entries) {
-  for (const slug of slot.componentsUsed) {
+for (const entry of showcase.entries) {
+  for (const slug of entry.componentsUsed) {
     if (!webBySlug.has(slug)) {
-      throw new Error(`Showcase slot ${slot.id} references unknown component slug: ${slug}`);
+      throw new Error(`Showcase slot ${entry.slot} (${entry.id}) references unknown component slug: ${slug}`);
     }
+  }
+  if (entry.status === 'published') {
+    if (!entry.mediaFile || !entry.posterPath) {
+      throw new Error(`Published showcase slot ${entry.slot} (${entry.id}) missing media or poster path`);
+    }
+    assertExists(`media/${entry.mediaFile}`);
   }
 }
 
