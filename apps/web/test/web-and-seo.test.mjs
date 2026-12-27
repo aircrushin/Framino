@@ -93,10 +93,10 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
   try {
     const checks = [
       { path: '/', titleIncludes: 'From idea to film', jsonLdType: 'SoftwareApplication', mustContain: ['Framino', '/pricing', '/skills', '/showcase', '/docs'] },
-      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'terminal-command-demo'] },
+      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'command-palette-demo'] },
       { path: '/skills?category=typography&access=free&q=title', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal'] },
       { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview'] },
-      { path: '/skills/terminal-command-demo', titleIncludes: 'Terminal Command Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
+      { path: '/skills/command-palette-demo', titleIncludes: 'Command Palette Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
       { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'Pending real render'] },
       { path: '/pricing', titleIncludes: 'Pricing', jsonLdType: 'Product', mustContain: ['$29', 'Launch Kit', 'Creator Kit', 'Ads Kit', 'All Access'] },
       { path: '/docs', titleIncludes: 'Documentation', jsonLdType: 'HowTo', mustContain: ['Codex', 'Claude Code', 'openfilm'] },
@@ -172,7 +172,7 @@ test('SEO endpoints (robots.txt, sitemap.xml, Open Graph SVGs) and preview/stati
     assert.match(previewHtml, /Launch Demo/);
 
     // Paid component preview MUST return 403 and never expose source
-    const previewPaid = await fetch(`${srv.baseUrl}/api/skills/terminal-command-demo/preview`);
+    const previewPaid = await fetch(`${srv.baseUrl}/api/skills/command-palette-demo/preview`);
     assert.equal(previewPaid.status, 403);
     const paidBody = await previewPaid.json();
     assert.equal(paidBody.code, 'paid_component_private');
