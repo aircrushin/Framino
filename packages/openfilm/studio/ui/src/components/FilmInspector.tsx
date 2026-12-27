@@ -189,6 +189,7 @@ export const FilmInspector = React.memo(function FilmInspector({
   onPlaceLayers,
   locked = false,
   rate,
+  brandSection,
   exportMotionBlur,
   fades,
   transition,
@@ -279,6 +280,8 @@ export const FilmInspector = React.memo(function FilmInspector({
   locked?: boolean;
   /** The project's frame rate (the film's panel): its value, whether it was taken from the footage, and a new one. */
   rate?: { fps: number; fromFootage: boolean; onChange: (fps: number) => void } | null;
+  /** Project-level brand controls (BrandControls) persisted via data-* in film.html. */
+  brandSection?: React.ReactNode;
   /** Each clip's fades, ms (clip id → [in, out]): the Fades section's values. */
   fades?: ReadonlyMap<string, FadeMs>;
   /** The transition picked on the timeline (no clip selected): its kind and length, made longer or taken away here. */
@@ -365,7 +368,7 @@ export const FilmInspector = React.memo(function FilmInspector({
         ) : geometry?.kind === 'group' && geometry.group ? (
           <GroupPanel geometry={geometry} group={geometry.group} layers={layers} onEditLayers={onEditLayers} {...(onPlaceLayers ? { onPlace: onPlaceLayers } : {})} t={t} />
         ) : (
-          <FilmPanel t={t} stage={stageSize} draft={canvasDraft} film={film ?? null} onCanvas={onCanvas} onCanvasPreview={onCanvasPreview} original={canvasOriginal ?? null} rate={rate ?? null} exportMotionBlur={exportMotionBlur} />
+          <FilmPanel t={t} stage={stageSize} draft={canvasDraft} film={film ?? null} onCanvas={onCanvas} onCanvasPreview={onCanvasPreview} original={canvasOriginal ?? null} rate={rate ?? null} brandSection={brandSection} exportMotionBlur={exportMotionBlur} />
         )}
       </div>
     </InspectorReadOnly.Provider>
@@ -416,7 +419,7 @@ function RedesignHint({ t, stage }: { t: T; stage: { w: number; h: number } }) {
  * out again for it is the agent's (RedesignHint). "Original" takes the shape of the first picture.
  */
 function FilmPanel({
-  t, stage: kept, draft, film, onCanvas, onCanvasPreview, original, rate, exportMotionBlur,
+  t, stage: kept, draft, film, onCanvas, onCanvasPreview, original, rate, brandSection, exportMotionBlur,
 }: {
   t: T;
   stage: { w: number; h: number };
@@ -427,6 +430,7 @@ function FilmPanel({
   onCanvasPreview?: (size: { w: number; h: number } | null) => void;
   original: { w: number; h: number } | null;
   rate: { fps: number; fromFootage: boolean; onChange: (fps: number) => void } | null;
+  brandSection?: React.ReactNode;
   exportMotionBlur?: MotionBlurControls | null;
 }) {
   const canvas = Boolean(onCanvas);
@@ -496,6 +500,7 @@ function FilmPanel({
           <p className="text-[10.5px] leading-[15px] text-[var(--text-faint)]">{t(rate.fromFootage ? 'inspector.frameRateFootage' : 'inspector.frameRateNote')}</p>
         </Section>
       ) : null}
+      {brandSection ?? null}
       {exportMotionBlur ? (
         <Section id="export-motion-blur" title={t('inspector.exportMotionBlur')}>
           <button type="button" role="switch" aria-checked={sampling.enabled} disabled={Boolean(savingSampling)}

@@ -494,6 +494,8 @@ function PagePreview({ file, sources, onClose, onPlace }: SourcePreviewProps) {
               ref={frameRef}
               key={file.path}
               src={surface}
+              sandbox="allow-scripts allow-same-origin"
+              referrerPolicy="no-referrer"
               title={file.name}
               className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
               /* the page's own color scheme, so the browser lays no opaque ground of its own under it */

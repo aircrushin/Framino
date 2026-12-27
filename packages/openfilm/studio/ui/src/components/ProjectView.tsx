@@ -29,8 +29,12 @@ import { replaceClip, type ReplaceFamily } from '@/lib/clip-replace';
 import { fillFor, filmLength, filmTemplate, isSlotSrc, markedClips, placeFrame, retimedTemplate, templateFolderOf, templateMark, templateMarks, templateOf, templateOfFolder, withPlaceFrame } from '@/lib/template-instance';
 import { keepTemplateFilm, TemplateFilmSection, TemplateSection, type TemplateHost } from '@/components/TemplateSection';
 import { cutMovesOn, headStyle, joinedStyle, presetsOn, restStyle, takesMotion, withCutMove, type Preset, type PresetSlot } from '@/lib/clip-presets';
-import { MotionBrowser, MotionInspector } from './FraminoMotion';
-import { motionOp, type Change as MotionChange } from '@/lib/framino-motion';
+import { BrandControls, MotionBrowser, MotionInspector, type BrandSaveResult } from './FraminoMotion';
+import {
+  applyBrandToScene, brandPersistOps, brandValid, DEFAULT_BRAND, hasBrandConfig, manualKeysOf, motionOp,
+  readMotion, readProjectBrand, renderMotion, withBrandAttrs, withBrandOverrides,
+  type BrandConfig, type Change as MotionChange, type MotionDefinition,
+} from '@/lib/framino-motion';
 import { ClipMotionSection, type ClipMotionHost } from '@/components/ClipMotionSection';
 import { TemplatePicker } from '@/components/TemplatePicker';
 import { isLibraryText, layoutTracks, type TimelineBlock, type TimelineTrack } from '@/lib/timeline-layout';
@@ -2567,6 +2571,14 @@ export function ProjectView({ projectId, onProject, onLeave }: {
   }, [loadTemplateFilm, templateFilmHost]);
   /* a template of the library the picked clip belongs to: its places for pictures, its words, picked whole
      (TemplateSection, lib/template-instance) */
+  const [draftBrand, setDraftBrand] = React.useState<BrandConfig>(DEFAULT_BRAND);
+  React.useEffect(() => { setDraftBrand(DEFAULT_BRAND); }, [projectId]);
+  const filmClips = React.useMemo(() => film.film?.tracks.flatMap(tr => tr.clips) ?? [], [film.film]);
+  const hasUnlockedClips = React.useMemo(() => film.film?.tracks.some(tr => !tr.locked && tr.clips.length > 0) ?? false, [film.film]);
+  const motionClipsCount = React.useMemo(() => filmClips.filter(c => Boolean(c.attrs?.['data-framino-motion'])).length, [filmClips]);
+  const savedBrand = React.useMemo(() => readProjectBrand(film.film), [film.film]);
+  const activeBrand = hasUnlockedClips || hasBrandConfig(savedBrand) ? savedBrand : draftBrand;
+
   const saveMotion = React.useCallback(async (change: MotionChange) => {
     const current = filmRef.current;
     if (!current || film.broken) return t('motionKit.failed');
@@ -2574,7 +2586,7 @@ export function ProjectView({ projectId, onProject, onLeave }: {
     const src = `scenes/${change.scene.id}-${crypto.randomUUID()}.html`;
     const before = new Set(current.tracks.flatMap(tr => tr.clips.map(c => c.id)));
     try {
-      const op = motionOp(current, src, at, change);
+      const op = motionOp(current, src, at, change, { brand: activeBrand, trackManual: true });
       const original = change.source;
       if (original && (await api.readPage(projectId, original.clip.src)).rev !== original.rev) return t('motionKit.changed');
       // Like other imported assets, immutable pages remain available for undo, redo and copies.
@@ -2587,7 +2599,84 @@ export function ProjectView({ projectId, onProject, onLeave }: {
       if (e instanceof Error && ['overlap', 'changed'].includes(e.message)) return t(`motionKit.${e.message}`);
       return t('motionKit.failed');
     }
-  }, [projectId, film.broken, t, edit, pickNewClip]);
+  }, [projectId, film.broken, activeBrand, t, edit, pickNewClip]);
+
+  const saveBrand = React.useCallback(async (
+    nextBrand: BrandConfig,
+    syncMotion: boolean,
+    pages: readonly MotionDefinition[],
+  ): Promise<BrandSaveResult> => {
+    const current = filmRef.current;
+    if (!current || film.broken) return { ok: false, error: t('motionKit.brandFailed') };
+    if (!brandValid(nextBrand)) return { ok: false, error: t('motionKit.brandInvalid') };
+    const unlocked = current.tracks.filter(tr => !tr.locked).flatMap(tr => tr.clips);
+    if (!unlocked.length) {
+      setDraftBrand(nextBrand);
+      return { ok: true, pendingClip: true };
+    }
+    const prevBrand = readProjectBrand(current);
+    if (!syncMotion) {
+      const ops = brandPersistOps(current, nextBrand);
+      if (!ops.length) return { ok: true };
+      const failure = await edit(ops, 'history.stepBrand');
+      return failure ? { ok: false, error: failure } : { ok: true };
+    }
+    let synced = 0;
+    let skippedCustom = 0;
+    let skippedLocked = 0;
+    const ops: Op[] = [];
+    const writes: Array<{ src: string; page: string }> = [];
+    let persistedOnOfficial = false;
+    try {
+      for (const tr of current.tracks) {
+        if (tr.locked) {
+          skippedLocked += tr.clips.filter(c => Boolean(c.attrs?.['data-framino-motion'])).length;
+          continue;
+        }
+        for (const clip of tr.clips) {
+          const motionId = clip.attrs?.['data-framino-motion'];
+          if (!motionId) continue;
+          const version = clip.attrs?.['data-framino-motion-version'];
+          const def = pages.find(p => p.id === motionId && p.version === version);
+          if (!def || !/^scenes\/[\w-]+\.html$/.test(clip.src)) { skippedCustom++; continue; }
+          let text: string;
+          let scene;
+          try {
+            text = (await api.readPage(projectId, clip.src)).text;
+            scene = readMotion(def, clip, text);
+          } catch { skippedCustom++; continue; }
+          const manual = manualKeysOf(clip.attrs);
+          const nextScene = applyBrandToScene(def, scene, nextBrand, { manual, previousBrand: prevBrand });
+          const nextPage = renderMotion(def, nextScene);
+          const pageChanged = nextPage !== text;
+          const nextSrc = pageChanged ? `scenes/${def.id}-${crypto.randomUUID()}.html` : clip.src;
+          if (pageChanged) writes.push({ src: nextSrc, page: nextPage });
+          const nextAttrs = withBrandAttrs(clip.attrs, nextBrand);
+          const nextOverrides = withBrandOverrides(clip.overrides, nextBrand.fontStack, prevBrand.fontStack);
+          const fields: Record<string, unknown> = {};
+          if (pageChanged) fields.src = nextSrc;
+          if (JSON.stringify(nextAttrs ?? null) !== JSON.stringify(clip.attrs ?? null)) fields.attrs = nextAttrs ?? null;
+          if (JSON.stringify(nextOverrides ?? null) !== JSON.stringify(clip.overrides ?? null)) fields.overrides = nextOverrides ?? null;
+          if (Object.keys(fields).length) ops.push({ op: 'fields', clip: clip.id, fields });
+          persistedOnOfficial = true;
+          synced++;
+        }
+      }
+      if (!persistedOnOfficial) {
+        const persistOps = brandPersistOps(current, nextBrand);
+        ops.push(...persistOps);
+      }
+      for (const item of writes) await api.writePage(projectId, item.src, item.page, null);
+      if (filmRef.current !== current) return { ok: false, error: t('motionKit.changed') };
+      if (ops.length) {
+        const failure = await edit(ops, 'history.stepBrand');
+        if (failure) return { ok: false, error: failure };
+      }
+      return { ok: true, synced, skippedCustom, skippedLocked };
+    } catch {
+      return { ok: false, error: t('motionKit.brandFailed') };
+    }
+  }, [projectId, film.broken, t, edit]);
 
   const templateSection = React.useCallback((blocks: readonly TimelineBlock[]): React.ReactNode => {
     /* put in as one compound clip: its film's */
@@ -4958,6 +5047,9 @@ export function ProjectView({ projectId, onProject, onLeave }: {
                       onPlaceLayers={(to) => stageControl.current?.placeLayers(to)}
                       locked={inspectorLocked}
                       rate={frameRate}
+                      brandSection={!canvasOpen && value && !film.broken ? (
+                        <BrandControls brand={activeBrand} motionCount={motionClipsCount} hasClips={hasUnlockedClips} onSave={saveBrand} />
+                      ) : null}
                       exportMotionBlur={settings && (settings.motionBlur?.enabled || film.film?.tracks.some((track) => !track.hidden && track.clips.some((clip) => filmSrcIsPage(clip.src))))
                         ? { value: settings.motionBlur, onChange: (motionBlur) => patchSettings({ motionBlur }) }
                         : null}
@@ -5110,7 +5202,7 @@ export function ProjectView({ projectId, onProject, onLeave }: {
         rect={independentLibrary ? freeGeometry?.panels.library ?? dockGeometry.library : chatLibraryRect}
         free={Boolean(freeGeometry)}
         onResize={updateWorkspace}>
-          <LibraryDrawer motionKit={!canvasOpen && value && !film.broken ? <MotionBrowser folder={folder} portrait={stage.h > stage.w} save={saveMotion} /> : null} media={mediaPool(true)} mediaScope={mediaScope} onMediaScope={switchMedia} mediaRequest={revealMedia?.seq} actions={canvasOpen ? { ...library.actions, add: item => { if (['page', 'sound', 'group'].includes(item.kind)) void requestCanvasFiles(`${BUILT_IN}/${item.id}`, true); else { setCanvasOpen(false); library.actions.add(item); } }, tryOut: () => {} } : library.actions}
+          <LibraryDrawer motionKit={!canvasOpen && value && !film.broken ? <MotionBrowser folder={folder} portrait={stage.h > stage.w} brand={activeBrand} save={saveMotion} /> : null} media={mediaPool(true)} mediaScope={mediaScope} onMediaScope={switchMedia} mediaRequest={revealMedia?.seq} actions={canvasOpen ? { ...library.actions, add: item => { if (['page', 'sound', 'group'].includes(item.kind)) void requestCanvasFiles(`${BUILT_IN}/${item.id}`, true); else { setCanvasOpen(false); library.actions.add(item); } }, tryOut: () => {} } : library.actions}
             tried={libraryTrial?.id ?? null} templateStatus={templateStatus} previewBar={canvasOpen ? null : libraryPreviewBar} previewPicture={canvasOpen || fullscreen ? null : libraryPreviewPicture} dismissRef={dismissLibraryPreview}
             onPreviewStart={canvasOpen ? pause : beginLibraryPreview} onDownloadFailed={onLibraryDownloadFailed} shown={libraryOpen} under={!independentLibrary ? hostAssets?.bottom ?? 0 : 0}
             captions={{

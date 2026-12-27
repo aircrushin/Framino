@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { catalog, clearPrivatePack, loadPrivatePack, motionAdapter } from '../../../../../../skills/framino-launch/motion.mjs';
+import { filmHtml, readFilmFile } from '../../../../src/film-doc.mjs';
 import { applyOps } from '../../../server/ops.mjs';
 import { inverse } from '../editor/undo.ts';
 import {
-  fieldValid, lengthOf, listSettings, mergeMotionKit, motionChange, motionOp, previewPage, readMotion, renderMotion,
-  replaceScene, type MotionDefinition, type Scene,
+  applyBrandToScene, BRAND_ATTRS, BRAND_FONTS, brandFontOfClip, brandPersistOps, brandValid, DEFAULT_BRAND,
+  fieldValid, hasStrictMotionCsp, lengthOf, listSettings, manualKeysOf, mergeMotionKit, motionChange, motionOp,
+  previewPage, readMotion, readProjectBrand, renderMotion, replaceScene, withBrandOverrides,
+  type BrandConfig, type MotionDefinition, type Scene,
 } from './framino-motion.ts';
 import type { Film } from '../api';
 
@@ -151,4 +154,108 @@ test('a parameter edit preserves trims, speed and overrides; undo restores the s
   assert.equal(retimed.scene.duration, 3);
   assert.throws(() => motionOp({ tracks: [{ ...film.tracks[0], locked: true }] }, 'new.html', 0, retimed), /changed/);
   assert.throws(() => motionOp({ tracks: [{ clips: [{ ...source.clip, src: 'other.html' }] }] }, 'new.html', 0, retimed), /changed/);
+});
+
+test('project brand persists via film.html data-* attrs, survives round-trip and preserves manual edits', () => {
+  const titleDef = definitions.find(d => d.id === 'title-reveal')!;
+  const brandDef = definitions.find(d => d.id === 'brand-reveal')!;
+  const brand: BrandConfig = {
+    name: 'Acme Studio',
+    initials: 'AS',
+    accentColor: '#1d4ed8',
+    background: '#0f172a',
+    fontStack: 'humanist-serif',
+  };
+  assert.equal(brandValid(brand), true);
+  assert.equal(brandValid({ ...brand, accentColor: 'red' }), false);
+  assert.equal(brandValid({ ...brand, initials: 'TOOLONG' }), false);
+  assert.equal(brandValid({ ...brand, name: 'Bad Name' }), false);
+
+  const baseClip = { id: 'first', src: 'scenes/first.html', time: [0.5, 2.5] as [number, number],
+    attrs: { 'data-shot-id': 'sh01', 'data-framino-motion': titleDef.id, 'data-framino-motion-version': titleDef.version },
+    style: 'opacity: .8', overrides: [{ fade: [0.1, 0.1] }] };
+  const source = { clip: baseClip, scene: readMotion(titleDef, baseClip, titleDef.landscape), rev: 'test' };
+  const film: Film = { tracks: [{ clips: [source.clip] }] };
+  const persist = brandPersistOps(film, brand);
+  const persisted = applyOps(structuredClone(film), persist) as Film;
+  // Round-trip through real OpenFilm film.html serializer and parser.
+  const serialized = filmHtml({ stage: { w: 1920, h: 1080 }, tracks: persisted.tracks as never });
+  const parsedResult = readFilmFile(serialized);
+  assert.deepEqual(parsedResult.problems, []);
+  const parsed = parsedResult.value as Film;
+  assert.deepEqual(readProjectBrand(parsed), brand);
+  assert.equal(parsed.tracks[0].clips[0].attrs?.[BRAND_ATTRS.name], 'Acme Studio');
+  assert.equal(parsed.tracks[0].clips[0].attrs?.[BRAND_ATTRS.fontStack], 'humanist-serif');
+  assert.deepEqual(applyOps(structuredClone(persisted), inverse(film, persisted, persist)), film);
+
+  // Manual edit to accentColor marks it in data-framino-manual so brand sync does not clobber it.
+  const manualEdit = motionChange(titleDef, { ...source.scene, props: { ...source.scene.props, accentColor: '#ff0055' } }, lengthOf(source), source);
+  const editOp = motionOp(film, 'scenes/manual.html', 0, manualEdit, { brand, trackManual: true });
+  const afterManual = (applyOps(structuredClone(film), [editOp]) as Film).tracks[0].clips[0];
+  assert.deepEqual([...manualKeysOf(afterManual.attrs)], ['accentColor']);
+  const syncedManual = applyBrandToScene(titleDef, manualEdit.scene, brand, { manual: manualKeysOf(afterManual.attrs) });
+  assert.equal(syncedManual.props.accentColor, '#ff0055', 'manual accentColor is preserved');
+  assert.equal(syncedManual.props.background, '#0f172a', 'non-manual background receives project brand');
+
+  // Brand reveal updates default/previous brand title, but never overwrites custom user copy.
+  const brandClip = fixture(brandDef);
+  const syncedBrand = applyBrandToScene(brandDef, brandClip.scene, brand);
+  assert.equal(syncedBrand.props.title, 'Acme Studio');
+  assert.equal(syncedBrand.props.initials, 'AS');
+  assert.equal(syncedBrand.props.accentColor, '#1d4ed8');
+  const nextBrand: BrandConfig = { ...brand, name: 'Nova Labs' };
+  assert.equal(applyBrandToScene(brandDef, syncedBrand, nextBrand, { previousBrand: brand }).props.title, 'Nova Labs');
+  const customCopy: Scene = { ...syncedBrand, props: { ...syncedBrand.props, title: 'Handcrafted Title' } };
+  assert.equal(applyBrandToScene(brandDef, customCopy, nextBrand, { previousBrand: brand }).props.title, 'Handcrafted Title');
+
+  // Newly inserted clip inherits brand attrs and allowlisted font stack override.
+  const insertChange = motionChange(brandDef, syncedBrand, brandDef.duration);
+  const insertOp = motionOp(film, 'scenes/new-brand.html', 2, insertChange, { brand });
+  const inserted = (applyOps(structuredClone(film), [insertOp]) as Film).tracks[0].clips[0];
+  assert.equal(inserted.attrs?.[BRAND_ATTRS.accentColor], '#1d4ed8');
+  assert.equal(brandFontOfClip(inserted), 'humanist-serif');
+});
+
+test('brand font overrides preserve fades, element overrides and custom body fontFamily', () => {
+  const base = [{ fade: [0.2, 0.3] }, { at: '.headline', style: { letterSpacing: '0.04em' } }];
+  const withSerif = withBrandOverrides(base, 'humanist-serif');
+  assert.equal(withSerif?.length, 3);
+  assert.deepEqual(withSerif?.[0], { fade: [0.2, 0.3] });
+  assert.deepEqual(withSerif?.[1], { at: '.headline', style: { letterSpacing: '0.04em' } });
+  assert.deepEqual(withSerif?.[2], { at: 'body', style: { fontFamily: BRAND_FONTS['humanist-serif'] } });
+
+  const withMono = withBrandOverrides(withSerif, 'technical-mono', 'humanist-serif');
+  assert.deepEqual(withMono?.[2], { at: 'body', style: { fontFamily: BRAND_FONTS['technical-mono'] } });
+
+  const cleared = withBrandOverrides(withMono, 'default', 'technical-mono');
+  assert.deepEqual(cleared, base);
+
+  // Hand-authored custom fontFamily on body is never overwritten or deleted by brand sync.
+  const custom = [{ at: 'body', style: { fontFamily: '"Custom Hand Font", sans-serif', color: '#111' } }];
+  assert.deepEqual(withBrandOverrides(custom, 'editorial-sans', 'default'), custom);
+  assert.deepEqual(withBrandOverrides(custom, 'default', 'editorial-sans'), custom);
+
+  // Empty film returns default brand safely.
+  assert.deepEqual(readProjectBrand({ tracks: [] }), DEFAULT_BRAND);
+});
+
+test('sandbox preview CSP hardening blocks directive injection and unverified templates', () => {
+  const page = motionAdapter.render({ id: 'product-browser-reveal', props: { screenshot: 'assets/test.png' } });
+  assert.equal(hasStrictMotionCsp(page), true);
+  assert.equal(hasStrictMotionCsp(page.replace("connect-src 'none'", "connect-src *")), false);
+  assert.equal(hasStrictMotionCsp(page.replace('</head>', '<base href="https://evil.example/"></head>')), false);
+
+  // Block CSP directive injection via semicolon, query, fragment, traversal or credentials in folder URL.
+  for (const unsafe of [
+    'http://localhost:4849/p/proj;script-src%20https://evil.example/',
+    'http://localhost:4849/p/proj/?x=1',
+    'http://localhost:4849/p/proj/#frag',
+    'http://localhost:4849/p/../secret/',
+    'http://user:pass@localhost:4849/p/proj/',
+    'javascript:alert(1)',
+  ]) {
+    assert.equal(previewPage(page, unsafe), page, `must reject unsafe folder URL: ${unsafe}`);
+  }
+  const weakened = page.replace("connect-src 'none'", "connect-src https://evil.example");
+  assert.equal(previewPage(weakened, 'http://localhost:4849/p/project/'), weakened);
 });

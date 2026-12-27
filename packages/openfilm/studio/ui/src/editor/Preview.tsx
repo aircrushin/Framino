@@ -531,6 +531,10 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
             /* `film-missing=skip`: a clip whose file is not there keeps its time and plays as nothing, the rest plays on
                (src/timeline.mjs); the timeline marks it and offers to relink it */
             src={`${folder}film.html?load=${f.key}&film-missing=skip${scaleOf.current.get(f.key) != null ? `&film-dpr=${scaleOf.current.get(f.key)}` : ''}`}
+            /* Isolate untrusted project HTML from top-navigation, popups, modals, downloads, and forms.
+               filmOrigin (localhost:<port+1>) is already cross-site from the editor (127.0.0.1:<port>). */
+            sandbox="allow-scripts allow-same-origin"
+            referrerPolicy="no-referrer"
             /* the film's videos play when the person presses play here: another origin needs this to be allowed */
             allow="autoplay"
             scrolling="no"

@@ -31,7 +31,7 @@ function filmPage({ alone = false, duration = 10, unplayed = [] } = {}) {
   const requestAnimationFrame = (fn) => { frames.set(++ids, fn); return ids; };
   const cancelAnimationFrame = (id) => frames.delete(id);
   runInNewContext(BRIDGE.replaceAll('__EDITOR__', JSON.stringify(EDITOR)), { window, parent, location: { origin: 'http://localhost:4793' }, setTimeout, clearTimeout, Promise, performance, requestAnimationFrame, cancelAnimationFrame });
-  const send = (data) => listeners.get('message')({ origin: EDITOR, data: { source: 'openfilm-studio', ...data } });
+  const send = (data, source = parent) => listeners.get('message')({ origin: EDITOR, source, data: { source: 'openfilm-studio', ...data } });
   const settle = () => new Promise((r) => setTimeout(r, 10));
   /** The screen refreshes `ms` from now: the frame callbacks waiting run, then the draws they start settle. */
   const refresh = async (ms = 1000 / 60) => {
@@ -215,4 +215,15 @@ test('a web page on its own plays from the line too, drawn by its own frame(t): 
   }
   await endless.settle();
   assert.equal(Math.round(endless.drawn.at(-1).t * 30), 10, 'a third of a second in, a refresh ahead');
+});
+
+test('bridge ignores messages whose event source is not the direct parent window', async () => {
+  const page = filmPage();
+  await page.settle();
+  const spoofedSource = { postMessage: () => {} };
+  page.send({ type: 'seek', t: 4, seq: 99 }, spoofedSource);
+  page.send({ type: 'clock', ping: 777 }, spoofedSource);
+  await page.settle();
+  assert.deepEqual(page.drawn, [], 'spoofed source must not trigger draws');
+  assert.deepEqual(page.said.filter((m) => m.type === 'clock'), [], 'spoofed source must not receive clock replies');
 });
