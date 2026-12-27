@@ -82,6 +82,8 @@ function PictureTrial({ item, frame, onLetGo }: { item: LibraryItem; frame: stri
           key={round}
           title={nameOf(item.name, lang)}
           src={src}
+          sandbox="allow-scripts allow-same-origin"
+          referrerPolicy="no-referrer"
           className={`pointer-events-none absolute border-0 ${box ? '' : 'inset-0 h-full w-full'}`}
           style={box ? { left: box.x, top: box.y, width: box.w, height: box.h, colorScheme: 'normal' } : { colorScheme: 'normal' }}
         />

@@ -81,7 +81,7 @@ export function TextStyleSample({ vars, lang, moving, playing, words = sampleWor
   return (
     <span aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden [container-type:size]"
       style={{ background: CARD }}>
-      {src ? <iframe ref={page} title="" src={src} tabIndex={-1} onLoad={ready} className="absolute inset-0 z-[1] h-full w-full border-0"
+      {src ? <iframe ref={page} title="" src={src} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" tabIndex={-1} onLoad={ready} className="absolute inset-0 z-[1] h-full w-full border-0"
         style={{ colorScheme: 'normal', background: CARD, opacity: shown ? 1 : 0 }} /> : null}
       <span style={{
         fontSize: `min(${(78 / tall).toFixed(2)}cqh, ${(88 / wide).toFixed(2)}cqw)`, lineHeight: 1,

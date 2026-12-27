@@ -205,7 +205,7 @@
   }
 
   window.addEventListener('message', async (e) => {
-    if (e.origin !== EDITOR || e.data?.source !== 'openfilm-studio') return;
+    if (e.origin !== EDITOR || e.source !== parent || e.data?.source !== 'openfilm-studio') return;
     const m = e.data;
     if (m.type === 'clock') { post({ type: 'clock', ping: m.ping, now: clock() }); return; }
     /* a refresh draws this page as shown, the next one is on screen */
