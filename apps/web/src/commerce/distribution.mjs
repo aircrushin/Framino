@@ -1,19 +1,21 @@
 // @ts-check
 import { createHash, createHmac, createPrivateKey, sign, timingSafeEqual } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import {
+  ArtifactStorageError,
+  createArtifactStorage,
+  inspectLocalPrivateArtifact,
+  SAFE_SKU,
+  SAFE_VERSION,
+} from './artifact-storage.mjs';
 import { findActiveEntitlement, verifyOfflineLicense } from './entitlements.mjs';
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
- * @typedef {import('./store.mjs').CommerceStore} CommerceStore
+ * @typedef {import('./store.mjs').CommerceStoreAdapter} CommerceStoreAdapter
  * @typedef {import('./store.mjs').OfflineLicenseCertificate} OfflineLicenseCertificate
+ * @typedef {import('./artifact-storage.mjs').ArtifactStorageAdapter} ArtifactStorageAdapter
  */
-
-const SAFE_SKU = /^[a-z0-9][a-z0-9-]{1,40}$/;
-const SAFE_VERSION = /^\d+\.\d+\.\d+$/;
-const GENERATED_NAMES = new Set(['checksums.sha256', 'checksums.sig', 'framino-license.json', 'offline_rights.txt']);
 
 export class DistributionError extends Error {
   /** @param {string} message @param {number} statusCode @param {string} code */
@@ -26,78 +28,21 @@ export class DistributionError extends Error {
 }
 
 /**
- * Inspect a private release artifact folder outside the public repo.
- * Rejects path traversal and requires the release's SKILL.md entry point.
+ * Inspect a private release artifact folder on local disk outside the public repo.
+ * Preserved as a synchronous export for direct unit tests; delegates to LocalArtifactStorage checks.
  * @param {string} artifactsRoot
  * @param {string} sku
  * @param {string} version
  */
 export function inspectPrivateArtifact(artifactsRoot, sku, version) {
-  if (!SAFE_SKU.test(sku) || !SAFE_VERSION.test(version)) {
-    throw new DistributionError('Invalid SKU or release version format.', 400, 'invalid_release_id');
-  }
-  if (!artifactsRoot || !existsSync(artifactsRoot)) {
-    return { available: false, reason: 'FRAMINO_PRIVATE_ARTIFACTS_DIR is not configured or missing on disk.', files: [], rootDir: '' };
-  }
-  const baseReal = realpathSync(artifactsRoot);
-  const candidate = resolve(baseReal, sku, version);
-  if (!candidate.startsWith(baseReal + sep)) {
-    throw new DistributionError('Artifact path escapes configured artifacts directory.', 403, 'path_traversal');
-  }
-  for (const path of [join(baseReal, sku), candidate]) {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) {
-      throw new DistributionError('Symlinked release directories are not permitted.', 400, 'symlink_disallowed');
+  try {
+    return inspectLocalPrivateArtifact(artifactsRoot, sku, version);
+  } catch (err) {
+    if (err instanceof ArtifactStorageError) {
+      throw new DistributionError(err.message, err.statusCode, err.code);
     }
-    if (!stat?.isDirectory()) {
-      return { available: false, reason: `Private release ${sku}@${version} is not mounted in private storage.`, files: [], rootDir: '' };
-    }
+    throw err;
   }
-  const releaseReal = realpathSync(candidate);
-  if (!releaseReal.startsWith(baseReal + sep)) {
-    throw new DistributionError('Symlinked artifact escapes private directory.', 403, 'path_traversal');
-  }
-
-  /** @type {Array<{ relPath: string, bytes: number, sha256: string, content: Buffer }>} */
-  const files = [];
-  /** @param {string} dir */
-  const walk = (dir) => {
-    const names = new Set();
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith('.') && entry.name !== '.well-known') continue;
-      const name = entry.name.toLowerCase();
-      if (dir === releaseReal && GENERATED_NAMES.has(name)) {
-        throw new DistributionError('Release contains a reserved generated filename.', 400, 'reserved_release_filename');
-      }
-      // Keep checksum lines unambiguous and paths portable across extraction platforms.
-      if (!/^[A-Za-z0-9_.@+ -]+$/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/.test(name) || names.has(name)) {
-        throw new DistributionError('Unsafe or ambiguous archive path.', 400, 'invalid_release_path');
-      }
-      names.add(name);
-      const full = join(dir, entry.name);
-      if (entry.isSymbolicLink()) {
-        throw new DistributionError('Symlinks are not permitted inside private skill releases.', 400, 'symlink_disallowed');
-      }
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile()) {
-        const relPath = relative(releaseReal, full).split(sep).join('/');
-        const archiveName = `framino-${sku}-${version}/${relPath}`;
-        if (Buffer.byteLength(archiveName, 'utf8') > 99) {
-          throw new DistributionError(`Archive path exceeds POSIX ustar limit: ${archiveName}`, 400, 'archive_path_too_long');
-        }
-        const content = readFileSync(full);
-        const sha256 = createHash('sha256').update(content).digest('hex');
-        files.push({ relPath, bytes: content.length, sha256, content });
-      }
-    }
-  };
-  walk(releaseReal);
-
-  if (!files.some((f) => f.relPath === 'SKILL.md')) {
-    return { available: false, reason: `Private release ${sku}@${version} is missing SKILL.md.`, files: [], rootDir: '' };
-  }
-  return { available: true, reason: '', files, rootDir: releaseReal };
 }
 
 /**
@@ -142,17 +87,26 @@ export function createTarGzBuffer(entries) {
 
 /**
  * Issue a short-lived HMAC-signed download grant after confirming active server-side entitlement.
- * @param {{ store: CommerceStore, config: WebConfig, email: string, sku: string, version: string, nowSec?: number }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, storage?: ArtifactStorageAdapter, email: string, sku: string, version: string, nowSec?: number }} params
  */
-export function createSignedDownloadGrant({ store, config, email, sku, version, nowSec = Math.floor(Date.now() / 1000) }) {
+export async function createSignedDownloadGrant({ store, config, storage, email, sku, version, nowSec = Math.floor(Date.now() / 1000) }) {
   if (!SAFE_SKU.test(sku) || !SAFE_VERSION.test(version)) {
     throw new DistributionError('Invalid package or version.', 400, 'invalid_release_id');
   }
-  const entitlement = findActiveEntitlement(store, email, sku, version, config.paymentMode);
+  const entitlement = await findActiveEntitlement(store, email, sku, version, config.paymentMode);
   if (!entitlement) {
     throw new DistributionError('No active entitlement found for this version.', 403, 'entitlement_required');
   }
-  const inspected = inspectPrivateArtifact(config.privateArtifactsDir, sku, version);
+  const adapter = storage ?? createArtifactStorage(config);
+  let inspected;
+  try {
+    inspected = await adapter.inspectRelease(sku, version);
+  } catch (err) {
+    if (err instanceof ArtifactStorageError) {
+      throw new DistributionError(err.message, err.statusCode, err.code);
+    }
+    throw err;
+  }
   if (!inspected.available) {
     throw new DistributionError(inspected.reason, 503, 'artifact_unavailable');
   }
@@ -170,12 +124,13 @@ export function createSignedDownloadGrant({ store, config, email, sku, version, 
   const token = `${payloadB64}.${sig}`;
   const url = `${config.publicUrl}/api/distribution/download?token=${encodeURIComponent(token)}`;
 
-  store.recordAudit('distribution.grant_issued', {
+  await store.recordAudit('distribution.grant_issued', {
     email: entitlement.buyerEmail,
     sku,
     version,
     licenseId: entitlement.licenseId,
     ttlSeconds: config.downloadTtlSeconds,
+    storageMode: adapter.mode,
   });
 
   return {
@@ -191,9 +146,9 @@ export function createSignedDownloadGrant({ store, config, email, sku, version, 
 /**
  * Verify a signed download grant, re-check server-side entitlement (catching revocations),
  * and build the versioned tar.gz package with checksums and the buyer's offline license certificate.
- * @param {{ store: CommerceStore, config: WebConfig, token: string, nowSec?: number }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, storage?: ArtifactStorageAdapter, token: string, nowSec?: number }} params
  */
-export function fulfillSignedDownload({ store, config, token, nowSec = Math.floor(Date.now() / 1000) }) {
+export async function fulfillSignedDownload({ store, config, storage, token, nowSec = Math.floor(Date.now() / 1000) }) {
   if (!token || typeof token !== 'string') {
     throw new DistributionError('Missing download token.', 401, 'missing_token');
   }
@@ -222,8 +177,9 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
   }
 
   // Re-verify live server-side entitlement so refunded/revoked orders cannot download.
-  const entitlement = store.listEntitlementsByEmail(payload.email).find((ent) => ent.licenseId === payload.licenseId) ?? null;
-  const entitlementOrder = entitlement ? store.getOrder(entitlement.orderId) : null;
+  const buyerEntitlements = await store.listEntitlementsByEmail(payload.email);
+  const entitlement = buyerEntitlements.find((ent) => ent.licenseId === payload.licenseId) ?? null;
+  const entitlementOrder = entitlement ? await store.getOrder(entitlement.orderId) : null;
   if (
     !entitlement ||
     entitlement.status !== 'active' ||
@@ -233,12 +189,21 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
   ) {
     throw new DistributionError('Entitlement is no longer active for this package version.', 403, 'entitlement_revoked');
   }
-  const license = store.getLicense(entitlement.licenseId);
+  const license = await store.getLicense(entitlement.licenseId);
   if (!license) {
     throw new DistributionError('Offline license certificate not found.', 500, 'license_missing');
   }
 
-  const inspected = inspectPrivateArtifact(config.privateArtifactsDir, payload.sku, payload.version);
+  const adapter = storage ?? createArtifactStorage(config);
+  let inspected;
+  try {
+    inspected = await adapter.inspectRelease(payload.sku, payload.version);
+  } catch (err) {
+    if (err instanceof ArtifactStorageError) {
+      throw new DistributionError(err.message, err.statusCode, err.code);
+    }
+    throw err;
+  }
   if (!inspected.available) {
     throw new DistributionError(inspected.reason, 503, 'artifact_unavailable');
   }
@@ -294,13 +259,14 @@ export function fulfillSignedDownload({ store, config, token, nowSec = Math.floo
   const tarGz = createTarGzBuffer(archiveEntries);
   const archiveSha256 = createHash('sha256').update(tarGz).digest('hex');
 
-  store.recordAudit('distribution.downloaded', {
+  await store.recordAudit('distribution.downloaded', {
     email: payload.email,
     sku: payload.sku,
     version: payload.version,
     licenseId: license.licenseId,
     bytes: tarGz.length,
     sha256: archiveSha256,
+    storageMode: adapter.mode,
   });
 
   return {

@@ -6,7 +6,7 @@ import { createProviderCheckoutSession, PaymentError, resolveStripePaymentRefs, 
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
- * @typedef {import('./store.mjs').CommerceStore} CommerceStore
+ * @typedef {import('./store.mjs').CommerceStoreAdapter} CommerceStoreAdapter
  * @typedef {import('./store.mjs').OrderRecord} OrderRecord
  * @typedef {import('./store.mjs').EntitlementRecord} EntitlementRecord
  * @typedef {import('./store.mjs').OfflineLicenseCertificate} OfflineLicenseCertificate
@@ -88,7 +88,7 @@ export function verifyOfflineLicense(certificate, publicKeyPem) {
 /**
  * Create an idempotent pending order and provider checkout session.
  * Never marks the order paid or grants entitlements.
- * @param {{ store: CommerceStore, config: WebConfig, skuId: string, buyerEmail: string, idempotencyKey?: string, fetchImpl?: typeof fetch }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, skuId: string, buyerEmail: string, idempotencyKey?: string, fetchImpl?: typeof fetch }} params
  */
 export async function startCheckout({ store, config, skuId, buyerEmail, idempotencyKey, fetchImpl }) {
   const sku = getPurchasableSku(skuId);
@@ -109,7 +109,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     );
   }
 
-  const existing = store.findOrderByIdempotencyKey(idemKey);
+  const existing = await store.findOrderByIdempotencyKey(idemKey);
   if (existing) {
     if (existing.buyerEmail !== email || existing.sku !== sku.id) {
       throw new PaymentError('Idempotency key already used for a different order.', 409, 'idempotency_conflict');
@@ -148,7 +148,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     paidAt: null,
   };
 
-  store.saveOrder(draftOrder);
+  await store.saveOrder(draftOrder);
   const successUrl = `${config.publicUrl}/account?checkout=success&order=${encodeURIComponent(orderId)}`;
   const cancelUrl = `${config.publicUrl}/pricing?checkout=cancelled&order=${encodeURIComponent(orderId)}`;
   const session = await createProviderCheckoutSession({
@@ -164,8 +164,8 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
   draftOrder.provider = session.provider;
   draftOrder.mode = session.mode;
   draftOrder.checkoutUrl = session.checkoutUrl;
-  const saved = store.saveOrder(draftOrder);
-  store.recordAudit('order.created', {
+  const saved = await store.saveOrder(draftOrder);
+  await store.recordAudit('order.created', {
     orderId: saved.id,
     sku: saved.sku,
     amountCents: saved.amountCents,
@@ -184,7 +184,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
 /**
  * Process an incoming payment webhook with signature verification, replay protection,
  * strict order/amount matching, idempotency, and server-side entitlement minting.
- * @param {{ store: CommerceStore, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number, fetchImpl?: typeof fetch }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number, fetchImpl?: typeof fetch }} params
  */
 export async function handlePaymentWebhook({ store, config, provider, rawBody, headers, nowSec, fetchImpl }) {
   let event = verifyAndParseWebhook({ config, provider, rawBody, headers, nowSec });
@@ -192,10 +192,10 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     throw new PaymentError('Webhook payload missing event id.', 400, 'missing_event_id');
   }
 
-  const existingEvent = store.getWebhookEvent(event.provider, event.eventId);
+  const existingEvent = await store.getWebhookEvent(event.provider, event.eventId);
   if (existingEvent) {
-    const order = store.getOrder(existingEvent.orderId);
-    const entitlement = order ? store.findEntitlementByOrder(order.id) : null;
+    const order = await store.getOrder(existingEvent.orderId);
+    const entitlement = order ? await store.findEntitlementByOrder(order.id) : null;
     return {
       ok: true,
       duplicate: true,
@@ -206,7 +206,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   }
 
   if (event.action === 'ignored') {
-    store.saveWebhookEvent({
+    await store.saveWebhookEvent({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -220,10 +220,10 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   // Record a reversal before the Stripe lookup. A paid webhook can otherwise finish its own
   // lookup first, grant a license, and let the buyer download it before the reversal is stored.
   // A failed lookup leaves this record in place and does not mark the webhook processed, so Stripe can retry.
-  const rememberReversal = () => {
+  const rememberReversal = async () => {
     if (event.action !== 'refunded' && event.action !== 'disputed') return;
     if (!event.providerPaymentId && !event.providerChargeId) return;
-    store.savePendingReversal({
+    await store.savePendingReversal({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -235,21 +235,21 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       recordedAt: new Date().toISOString(),
     });
   };
-  rememberReversal();
+  await rememberReversal();
 
   if (event.action === 'paid' || event.action === 'refunded' || event.action === 'disputed') {
     event = await resolveStripePaymentRefs({ config, event, fetchImpl });
   }
-  rememberReversal();
+  await rememberReversal();
 
-  const order = (event.orderId ? store.getOrder(event.orderId) : null)
-    ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null)
-    ?? (event.providerPaymentId ? store.findOrderByProviderPayment(event.providerPaymentId) : null)
-    ?? (event.providerChargeId ? store.findOrderByProviderCharge(event.providerChargeId) : null);
+  const order = (event.orderId ? await store.getOrder(event.orderId) : null)
+    ?? (event.providerSessionId ? await store.findOrderByProviderSession(event.providerSessionId) : null)
+    ?? (event.providerPaymentId ? await store.findOrderByProviderPayment(event.providerPaymentId) : null)
+    ?? (event.providerChargeId ? await store.findOrderByProviderCharge(event.providerChargeId) : null);
   if (!order) {
     if ((event.action === 'refunded' || event.action === 'disputed') && (event.providerPaymentId || event.providerChargeId)) {
       const now = new Date().toISOString();
-      store.savePendingReversal({
+      await store.savePendingReversal({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,
         eventId: event.eventId,
@@ -260,7 +260,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
         mode: event.mode,
         recordedAt: now,
       });
-      store.saveWebhookEvent({
+      await store.saveWebhookEvent({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,
         eventId: event.eventId,
@@ -268,7 +268,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
         orderId: event.orderId,
         processedAt: now,
       });
-      store.recordAudit('payment.reversal_deferred', {
+      await store.recordAudit('payment.reversal_deferred', {
         provider: event.provider,
         action: event.action,
         mode: event.mode,
@@ -318,7 +318,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
 
     order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
     order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
-    const pendingReversal = store.takePendingReversal({
+    const pendingReversal = await store.takePendingReversal({
       provider: event.provider,
       mode: event.mode,
       orderId: order.id,
@@ -328,8 +328,8 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     if (pendingReversal) {
       order.status = pendingReversal.action;
       order.updatedAt = now;
-      store.saveOrder(order);
-      store.saveWebhookEvent({
+      await store.saveOrder(order);
+      await store.saveWebhookEvent({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,
         eventId: event.eventId,
@@ -337,7 +337,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
         orderId: order.id,
         processedAt: now,
       });
-      store.recordAudit('entitlement.revoked', {
+      await store.recordAudit('entitlement.revoked', {
         orderId: order.id,
         reason: pendingReversal.action,
         beforeGrant: true,
@@ -348,9 +348,9 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     order.status = 'paid';
     order.paidAt = order.paidAt ?? now;
     order.updatedAt = now;
-    store.saveOrder(order);
+    await store.saveOrder(order);
 
-    let entitlement = store.findEntitlementByOrder(order.id);
+    let entitlement = await store.findEntitlementByOrder(order.id);
     if (!entitlement) {
       const licenseId = `lic_${randomBytes(10).toString('hex')}`;
       const cert = signOfflineLicense({
@@ -366,9 +366,9 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
         offlineRights: 'Perpetual offline rights for purchased version. Commercial video output permitted. No runtime phone-home required.',
         keyFingerprint: config.licenseKeyFingerprint,
       }, config.licensePrivateKeyPem);
-      store.saveLicense(cert);
+      await store.saveLicense(cert);
 
-      entitlement = store.saveEntitlement({
+      entitlement = await store.saveEntitlement({
         id: `ent_${randomBytes(10).toString('hex')}`,
         buyerEmail: order.buyerEmail,
         sku: order.sku,
@@ -384,7 +384,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       });
     }
 
-    store.saveWebhookEvent({
+    await store.saveWebhookEvent({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -392,7 +392,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       orderId: order.id,
       processedAt: now,
     });
-    store.recordAudit('entitlement.granted', {
+    await store.recordAudit('entitlement.granted', {
       orderId: order.id,
       entitlementId: entitlement.id,
       licenseId: entitlement.licenseId,
@@ -408,22 +408,22 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
     order.status = event.action;
     order.updatedAt = now;
-    store.saveOrder(order);
-    const entitlement = store.findEntitlementByOrder(order.id);
+    await store.saveOrder(order);
+    const entitlement = await store.findEntitlementByOrder(order.id);
     if (entitlement && entitlement.status === 'active') {
       entitlement.status = 'revoked';
       entitlement.revokedAt = now;
       entitlement.revokeReason = event.action;
-      store.saveEntitlement(entitlement);
+      await store.saveEntitlement(entitlement);
     }
-    store.takePendingReversal({
+    await store.takePendingReversal({
       provider: event.provider,
       mode: event.mode,
       orderId: order.id,
       providerPaymentId: order.providerPaymentId,
       providerChargeId: order.providerChargeId,
     });
-    store.saveWebhookEvent({
+    await store.saveWebhookEvent({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -431,7 +431,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       orderId: order.id,
       processedAt: now,
     });
-    store.recordAudit('entitlement.revoked', {
+    await store.recordAudit('entitlement.revoked', {
       orderId: order.id,
       reason: event.action,
     });
@@ -443,16 +443,19 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
 
 /**
  * Find an active server-side entitlement matching buyer, SKU, and exact version.
- * @param {CommerceStore} store
+ * @param {CommerceStoreAdapter} store
  * @param {string} email
  * @param {string} sku
  * @param {string} version
+ * @param {string} [mode]
  */
-export function findActiveEntitlement(store, email, sku, version, mode = '') {
-  return store.listEntitlementsByEmail(email).find((ent) => {
-    if (ent.status !== 'active' || ent.sku !== sku || !ent.entitledVersions.includes(version)) return false;
-    if (!mode) return true;
-    const order = store.getOrder(ent.orderId);
-    return order?.mode === mode;
-  }) ?? null;
+export async function findActiveEntitlement(store, email, sku, version, mode = '') {
+  const entitlements = await store.listEntitlementsByEmail(email);
+  for (const ent of entitlements) {
+    if (ent.status !== 'active' || ent.sku !== sku || !ent.entitledVersions.includes(version)) continue;
+    if (!mode) return ent;
+    const order = await store.getOrder(ent.orderId);
+    if (order?.mode === mode) return ent;
+  }
+  return null;
 }

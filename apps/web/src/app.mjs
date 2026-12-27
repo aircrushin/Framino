@@ -15,13 +15,18 @@ import {
   verifyEmailChallenge,
 } from './commerce/auth.mjs';
 import {
+  ArtifactStorageError,
+  createArtifactStorage,
+} from './commerce/artifact-storage.mjs';
+import {
   createSignedDownloadGrant,
   DistributionError,
   fulfillSignedDownload,
-  inspectPrivateArtifact,
 } from './commerce/distribution.mjs';
+import { createEmailSender, EmailDeliveryError } from './commerce/email-adapter.mjs';
 import { handlePaymentWebhook, startCheckout } from './commerce/entitlements.mjs';
 import { PaymentError, signStripeWebhook } from './commerce/payment-adapter.mjs';
+import { PostgresCommerceStore } from './commerce/postgres-store.mjs';
 import { CommerceStore } from './commerce/store.mjs';
 import { FunnelAnalytics } from './growth/analytics.mjs';
 import { buildUtmUrl, LAUNCH_CHANNEL_ASSETS } from './growth/launch-kit-assets.mjs';
@@ -372,13 +377,30 @@ function resolveOgMeta(slug) {
 
 /**
  * Build the complete Framino 2.0 web, commerce, distribution, and growth HTTP handler.
- * @param {{ config?: WebConfig, store?: CommerceStore, analytics?: FunnelAnalytics, fetchImpl?: typeof fetch }} [options]
+ * @param {{
+ *   config?: WebConfig,
+ *   store?: import('./commerce/store.mjs').CommerceStoreAdapter,
+ *   emailSender?: import('./commerce/email-adapter.mjs').EmailSender,
+ *   artifactStorage?: import('./commerce/artifact-storage.mjs').ArtifactStorageAdapter,
+ *   analytics?: FunnelAnalytics,
+ *   fetchImpl?: typeof fetch,
+ * }} [options]
  */
 export function createWebApp(options = {}) {
   const config = options.config ?? loadConfig(process.env);
-  const store = options.store ?? new CommerceStore({ dataDir: config.dataDir });
-  const analytics = options.analytics ?? new FunnelAnalytics({ dataDir: config.dataDir });
   const fetchImpl = options.fetchImpl ?? fetch;
+  const store = options.store ?? (
+    config.storeAdapter === 'postgres'
+      ? new PostgresCommerceStore({
+          databaseUrl: config.databaseUrl,
+          sslMode: config.pgSslMode || undefined,
+          autoMigrate: config.pgAutoMigrate,
+        })
+      : new CommerceStore({ dataDir: config.dataDir })
+  );
+  const emailSender = options.emailSender ?? createEmailSender(config, { fetchImpl });
+  const artifactStorage = options.artifactStorage ?? createArtifactStorage(config, { fetchImpl });
+  const analytics = options.analytics ?? new FunnelAnalytics({ dataDir: config.dataDir });
 
   /** @param {IncomingMessage} req @param {ServerResponse} res */
   async function handler(req, res) {
@@ -424,21 +446,33 @@ export function createWebApp(options = {}) {
             version: '0.1.0',
             paymentMode: config.paymentMode,
             paymentProvider: config.paymentProvider,
+            storeAdapter: store.adapterName,
+            emailProvider: emailSender.provider,
+            artifactsStorage: artifactStorage.mode,
             time: new Date().toISOString(),
           });
           return;
         }
 
         if (method === 'GET' && pathname === '/api/commerce/status') {
-          const releaseCheck = inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
+          const releaseCheck = await artifactStorage.inspectRelease('launch-kit', PRODUCTS['launch-kit'].currentVersion).catch((err) => ({
+            available: false,
+            reason: err instanceof Error ? err.message : 'Private release storage unavailable.',
+            files: [],
+            rootDir: '',
+          }));
           const showcase = getShowcaseSummary();
           sendJson(res, 200, {
             paymentMode: config.paymentMode,
             paymentProvider: config.paymentProvider,
             allowLivePayments: config.allowLivePayments,
             ephemeralSecrets: config.ephemeralSecrets,
+            storeAdapter: store.adapterName,
+            storeShared: store.isShared,
+            emailProvider: emailSender.provider,
+            artifactsStorage: artifactStorage.mode,
             licenseKeyFingerprint: config.licenseKeyFingerprint,
-            privateArtifactsConfigured: Boolean(config.privateArtifactsDir),
+            privateArtifactsConfigured: artifactStorage.configured,
             privateReleaseAvailable: releaseCheck.available,
             privateReleaseNote: releaseCheck.available ? 'ready' : releaseCheck.reason,
             products: {
@@ -586,9 +620,19 @@ export function createWebApp(options = {}) {
           }
           const body = await readJsonBody(req);
           try {
-            const challenge = createEmailChallenge(store, String(body.email ?? ''), config, clientAddress(req, config.trustedProxies));
+            const challenge = await createEmailChallenge(
+              store,
+              String(body.email ?? ''),
+              config,
+              clientAddress(req, config.trustedProxies),
+              emailSender,
+            );
             sendJson(res, 200, challenge);
           } catch (err) {
+            if (err instanceof EmailDeliveryError) {
+              sendJson(res, err.statusCode, { error: err.message, code: err.code });
+              return;
+            }
             sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid email address.' });
           }
           return;
@@ -603,7 +647,7 @@ export function createWebApp(options = {}) {
             return;
           }
           const body = await readJsonBody(req);
-          const session = verifyEmailChallenge(store, String(body.challengeId ?? ''), String(body.code ?? ''), config);
+          const session = await verifyEmailChallenge(store, String(body.challengeId ?? ''), String(body.code ?? ''), config);
           if (!session) {
             sendJson(res, 401, { error: 'Invalid or expired verification code.' });
             return;
@@ -619,23 +663,23 @@ export function createWebApp(options = {}) {
         }
 
         if (method === 'POST' && pathname === '/api/auth/logout') {
-          const auth = authenticateRequest(req, store, config);
-          if (auth) store.deleteSession(auth.tokenHash);
+          const auth = await authenticateRequest(req, store, config);
+          if (auth) await store.deleteSession(auth.tokenHash);
           res.setHeader('Set-Cookie', clearSessionCookie(config));
           sendJson(res, 200, { ok: true });
           return;
         }
 
         if (method === 'GET' && pathname === '/api/account/me') {
-          const auth = authenticateRequest(req, store, config);
+          const auth = await authenticateRequest(req, store, config);
           if (!auth) {
             sendJson(res, 401, { error: 'Authentication required.' });
             return;
           }
           sendJson(res, 200, {
             email: auth.email,
-            orders: store.listOrdersByEmail(auth.email),
-            entitlements: store.listEntitlementsByEmail(auth.email),
+            orders: await store.listOrdersByEmail(auth.email),
+            entitlements: await store.listEntitlementsByEmail(auth.email),
             licenseKeyFingerprint: config.licenseKeyFingerprint,
             licensePublicKeyPem: config.licensePublicKeyPem,
           });
@@ -643,7 +687,7 @@ export function createWebApp(options = {}) {
         }
 
         if (method === 'GET' && pathname.startsWith('/api/account/licenses/')) {
-          const auth = authenticateRequest(req, store, config);
+          const auth = await authenticateRequest(req, store, config);
           if (!auth) {
             sendJson(res, 401, { error: 'Authentication required to download license certificates.' });
             return;
@@ -653,7 +697,7 @@ export function createWebApp(options = {}) {
             sendJson(res, 400, { error: 'Malformed request path.' });
             return;
           }
-          const cert = store.getLicense(licenseId);
+          const cert = await store.getLicense(licenseId);
           if (!cert) {
             sendJson(res, 404, { error: 'License certificate not found.' });
             return;
@@ -693,7 +737,7 @@ export function createWebApp(options = {}) {
           const body = await readJsonBody(req);
           const orderId = String(body.orderId ?? '').trim();
           const action = String(body.action ?? 'paid').trim();
-          const order = store.getOrder(orderId);
+          const order = await store.getOrder(orderId);
           if (!order) {
             sendJson(res, 404, { error: 'Order not found.' });
             return;
@@ -786,35 +830,40 @@ export function createWebApp(options = {}) {
 
         // Gated private Skills distribution routes
         if (method === 'GET' && pathname === '/api/distribution/releases') {
-          const auth = authenticateRequest(req, store, config);
+          const auth = await authenticateRequest(req, store, config);
           if (!auth) {
             sendJson(res, 401, { error: 'Authentication required.' });
             return;
           }
-          const activeEntitlements = store.listEntitlementsByEmail(auth.email).filter((e) => {
-            if (e.status !== 'active') return false;
-            return store.getOrder(e.orderId)?.mode === config.paymentMode;
-          });
-          const releases = activeEntitlements.flatMap((ent) =>
-            ent.entitledVersions.map((version) => {
-              const inspected = inspectPrivateArtifact(config.privateArtifactsDir, ent.sku, version);
-              return {
+          const entitlements = await store.listEntitlementsByEmail(auth.email);
+          const activeEntitlements = [];
+          for (const e of entitlements) {
+            if (e.status !== 'active') continue;
+            const ord = await store.getOrder(e.orderId);
+            if (ord?.mode === config.paymentMode) activeEntitlements.push(e);
+          }
+          const releases = [];
+          for (const ent of activeEntitlements) {
+            for (const version of ent.entitledVersions) {
+              const inspected = await artifactStorage.inspectRelease(ent.sku, version);
+              releases.push({
                 sku: ent.sku,
                 version,
                 licenseId: ent.licenseId,
                 available: inspected.available,
                 reason: inspected.reason || null,
                 fileCount: inspected.files.length,
+                storageMode: artifactStorage.mode,
                 installCommand: `tar -xzf framino-${ent.sku}-${version}.tar.gz && openfilm skill add ./framino-${ent.sku}-${version}`,
-              };
-            })
-          );
+              });
+            }
+          }
           sendJson(res, 200, { email: auth.email, releases });
           return;
         }
 
         if (method === 'POST' && pathname === '/api/distribution/grants') {
-          const auth = authenticateRequest(req, store, config);
+          const auth = await authenticateRequest(req, store, config);
           if (!auth) {
             sendJson(res, 401, { error: 'Authentication required to request private release downloads.' });
             return;
@@ -822,9 +871,10 @@ export function createWebApp(options = {}) {
           const body = await readJsonBody(req);
           const sku = String(body.sku ?? 'launch-kit').trim();
           const version = String(body.version ?? PRODUCTS['launch-kit'].currentVersion).trim();
-          const grant = createSignedDownloadGrant({
+          const grant = await createSignedDownloadGrant({
             store,
             config,
+            storage: artifactStorage,
             email: auth.email,
             sku,
             version,
@@ -835,7 +885,7 @@ export function createWebApp(options = {}) {
 
         if (method === 'GET' && pathname === '/api/distribution/download') {
           const token = url.searchParams.get('token') ?? '';
-          const bundle = fulfillSignedDownload({ store, config, token });
+          const bundle = await fulfillSignedDownload({ store, config, storage: artifactStorage, token });
           applySecurityHeaders(res, { noStore: true });
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/gzip');
@@ -856,7 +906,7 @@ export function createWebApp(options = {}) {
         return;
       }
 
-      const auth = authenticateRequest(req, store, config);
+      const auth = await authenticateRequest(req, store, config);
       const signedInEmail = auth?.email ?? null;
 
       if (pathname === '/') {
@@ -894,7 +944,8 @@ export function createWebApp(options = {}) {
         return;
       }
       if (pathname === '/account') {
-        sendHtml(res, 200, renderAccountPage({ config, store, searchParams: url.searchParams, signedInEmail }), { noStore: true });
+        const accountHtml = await renderAccountPage({ config, store, artifactStorage, searchParams: url.searchParams, signedInEmail });
+        sendHtml(res, 200, accountHtml, { noStore: true });
         return;
       }
       if (pathname === '/launch') {
@@ -907,13 +958,14 @@ export function createWebApp(options = {}) {
           return;
         }
         const sessionId = url.searchParams.get('session_id') ?? '';
-        sendHtml(res, 200, renderTestCheckoutPage({ config, store, sessionId, signedInEmail }), { noStore: true });
+        const testCheckoutHtml = await renderTestCheckoutPage({ config, store, sessionId, signedInEmail });
+        sendHtml(res, 200, testCheckoutHtml, { noStore: true });
         return;
       }
 
       sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
     } catch (err) {
-      if (err instanceof PaymentError || err instanceof DistributionError) {
+      if (err instanceof PaymentError || err instanceof DistributionError || err instanceof ArtifactStorageError || err instanceof EmailDeliveryError) {
         sendJson(res, err.statusCode, { error: err.message, code: err.code });
         return;
       }
@@ -930,5 +982,5 @@ export function createWebApp(options = {}) {
     }
   }
 
-  return { config, store, analytics, handler };
+  return { config, store, emailSender, artifactStorage, analytics, handler };
 }

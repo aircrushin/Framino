@@ -10,10 +10,13 @@ let cachedApp = null;
 function getApp() {
   if (cachedApp) return cachedApp;
   const env = { ...process.env };
-  // A data directory is not a shared store: CommerceStore keeps one in-memory snapshot per instance.
-  // loadConfig() forces payments off and the auth routes refuse sign-in while this flag is set.
+  // A local JSON data directory is not a shared store across serverless instances.
+  // Only allow commerce on Vercel when DATABASE_URL / FRAMINO_DATABASE_URL is configured.
   if (env.VERCEL) {
-    env.FRAMINO_STATELESS_RUNTIME = 'true';
+    const hasSharedDb = Boolean((env.FRAMINO_DATABASE_URL ?? env.DATABASE_URL ?? '').trim());
+    if (!hasSharedDb) {
+      env.FRAMINO_STATELESS_RUNTIME = 'true';
+    }
     if (!env.FRAMINO_DATA_DIR) {
       env.FRAMINO_DATA_DIR = join(tmpdir(), 'framino-web-data');
     }

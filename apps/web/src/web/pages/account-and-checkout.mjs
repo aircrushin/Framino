@@ -1,21 +1,22 @@
 // @ts-check
 import { formatUsd, PRODUCTS } from '../../commerce/catalog.mjs';
-import { inspectPrivateArtifact } from '../../commerce/distribution.mjs';
+import { createArtifactStorage } from '../../commerce/artifact-storage.mjs';
 import { buildUtmUrl, LAUNCH_CHANNEL_ASSETS } from '../../growth/launch-kit-assets.mjs';
 import { buildBreadcrumbJsonLd, buildSeoMeta } from '../../growth/seo.mjs';
 import { esc, renderLayout } from '../layout.mjs';
 
 /**
  * @typedef {import('../../config.mjs').WebConfig} WebConfig
- * @typedef {import('../../commerce/store.mjs').CommerceStore} CommerceStore
+ * @typedef {import('../../commerce/store.mjs').CommerceStoreAdapter} CommerceStoreAdapter
+ * @typedef {import('../../commerce/artifact-storage.mjs').ArtifactStorageAdapter} ArtifactStorageAdapter
  * @typedef {import('../../growth/analytics.mjs').FunnelAnalytics} FunnelAnalytics
  */
 
 /**
  * Render the buyer account, entitlements, Ed25519 license, and private download portal (/account).
- * @param {{ config: WebConfig, store: CommerceStore, searchParams: URLSearchParams, signedInEmail: string | null }} params
+ * @param {{ config: WebConfig, store: CommerceStoreAdapter, artifactStorage?: ArtifactStorageAdapter, searchParams: URLSearchParams, signedInEmail: string | null }} params
  */
-export function renderAccountPage({ config, store, searchParams, signedInEmail }) {
+export async function renderAccountPage({ config, store, artifactStorage, searchParams, signedInEmail }) {
   const prefillEmail = (searchParams.get('email') ?? '').trim();
   const checkoutSuccess = searchParams.get('checkout') === 'success';
   const orderQuery = (searchParams.get('order') ?? '').trim();
@@ -50,9 +51,15 @@ export function renderAccountPage({ config, store, searchParams, signedInEmail }
       </div>
     </div>`;
   } else {
-    const orders = store.listOrdersByEmail(signedInEmail);
-    const entitlements = store.listEntitlementsByEmail(signedInEmail);
-    const artifactCheck = inspectPrivateArtifact(config.privateArtifactsDir, 'launch-kit', PRODUCTS['launch-kit'].currentVersion);
+    const orders = await store.listOrdersByEmail(signedInEmail);
+    const entitlements = await store.listEntitlementsByEmail(signedInEmail);
+    const storage = artifactStorage ?? createArtifactStorage(config);
+    const artifactCheck = await storage.inspectRelease('launch-kit', PRODUCTS['launch-kit'].currentVersion).catch((err) => ({
+      available: false,
+      reason: err instanceof Error ? err.message : 'Private storage check failed.',
+      files: [],
+      rootDir: '',
+    }));
 
     const entitlementRows = entitlements.length === 0
       ? `<div class="notice-box">No active Launch Kit entitlements found for <strong>${esc(signedInEmail)}</strong> yet. Entitlements activate only after a verified payment webhook. <a href="/pricing" style="text-decoration: underline;">Go to Pricing</a>.</div>`
@@ -177,11 +184,11 @@ export function renderAccountPage({ config, store, searchParams, signedInEmail }
  * Render the transparent Sandbox Test Checkout page (/checkout/test).
  * Only available when FRAMINO_PAYMENT_MODE=test and FRAMINO_PAYMENT_PROVIDER=sandbox.
  * Never fakes payment success without running real signed webhook verification.
- * @param {{ config: WebConfig, store: CommerceStore, sessionId: string, signedInEmail: string | null }} params
+ * @param {{ config: WebConfig, store: CommerceStoreAdapter, sessionId: string, signedInEmail: string | null }} params
  */
-export function renderTestCheckoutPage({ config, store, sessionId, signedInEmail }) {
-  const order = sessionId ? store.findOrderByProviderSession(sessionId) : null;
-  const entitlement = order ? store.findEntitlementByOrder(order.id) : null;
+export async function renderTestCheckoutPage({ config, store, sessionId, signedInEmail }) {
+  const order = sessionId ? await store.findOrderByProviderSession(sessionId) : null;
+  const entitlement = order ? await store.findEntitlementByOrder(order.id) : null;
 
   const bodyHtml = `
   <section class="page-header">

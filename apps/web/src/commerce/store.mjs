@@ -122,12 +122,52 @@ function emptyState() {
 }
 
 /**
+ * Shared commerce store interface satisfied by both the local JSON CommerceStore
+ * and the production PostgreSQL PostgresCommerceStore.
+ *
+ * @typedef {object} CommerceStoreAdapter
+ * @property {boolean} isShared
+ * @property {string} adapterName
+ * @property {(type: string, detail: Record<string, string | number | boolean | null>) => void | Promise<void>} recordAudit
+ * @property {(idempotencyKey: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByIdempotencyKey
+ * @property {(providerSessionId: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByProviderSession
+ * @property {(providerPaymentId: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByProviderPayment
+ * @property {(providerChargeId: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByProviderCharge
+ * @property {(id: string) => OrderRecord | null | Promise<OrderRecord | null>} getOrder
+ * @property {(email: string) => OrderRecord[] | Promise<OrderRecord[]>} listOrdersByEmail
+ * @property {(order: OrderRecord) => OrderRecord | Promise<OrderRecord>} saveOrder
+ * @property {(provider: string, eventId: string) => WebhookEventRecord | null | Promise<WebhookEventRecord | null>} getWebhookEvent
+ * @property {(record: WebhookEventRecord) => void | Promise<void>} saveWebhookEvent
+ * @property {(record: PendingReversal) => boolean | Promise<boolean>} savePendingReversal
+ * @property {(query: { provider: string, mode: 'test' | 'live', orderId: string, providerPaymentId: string | null, providerChargeId: string | null }) => PendingReversal | null | Promise<PendingReversal | null>} takePendingReversal
+ * @property {(orderId: string) => EntitlementRecord | null | Promise<EntitlementRecord | null>} findEntitlementByOrder
+ * @property {(email: string) => EntitlementRecord[] | Promise<EntitlementRecord[]>} listEntitlementsByEmail
+ * @property {(ent: EntitlementRecord) => EntitlementRecord | Promise<EntitlementRecord>} saveEntitlement
+ * @property {(licenseId: string) => OfflineLicenseCertificate | null | Promise<OfflineLicenseCertificate | null>} getLicense
+ * @property {(cert: OfflineLicenseCertificate) => OfflineLicenseCertificate | Promise<OfflineLicenseCertificate>} saveLicense
+ * @property {(session: SessionRecord) => void | Promise<void>} saveSession
+ * @property {(tokenHash: string) => SessionRecord | null | Promise<SessionRecord | null>} getSession
+ * @property {(tokenHash: string) => void | Promise<void>} deleteSession
+ * @property {(challenge: AuthChallengeRecord) => void | Promise<void>} saveAuthChallenge
+ * @property {(id: string) => AuthChallengeRecord | null | Promise<AuthChallengeRecord | null>} getAuthChallenge
+ * @property {(id: string) => void | Promise<void>} markAuthChallengeUsed
+ * @property {(id: string, limit?: number) => boolean | Promise<boolean>} recordAuthChallengeFailure
+ * @property {(email: string, windowMs?: number) => number | Promise<number>} countRecentAuthChallenges
+ * @property {(clientIp: string, windowMs?: number) => number | Promise<number>} countRecentAuthChallengesByIp
+ * @property {() => Promise<void>} [migrate]
+ * @property {() => Promise<boolean>} [healthCheck]
+ * @property {() => Promise<void>} [close]
+ */
+
+/**
  * Durable JSON-backed store with atomic rename persistence.
  * Isolated behind a clean API so production deployments can swap in Postgres/Neon/Supabase.
  */
 export class CommerceStore {
   /** @param {{ dataDir?: string, memoryOnly?: boolean }} [options] */
   constructor(options = {}) {
+    this.isShared = false;
+    this.adapterName = 'json';
     this.memoryOnly = options.memoryOnly === true;
     this.dataDir = options.dataDir ?? '';
     this.filePath = this.memoryOnly || !this.dataDir ? '' : join(this.dataDir, 'commerce-state.json');
@@ -154,6 +194,10 @@ export class CommerceStore {
     const tmpPath = `${this.filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     writeFileSync(tmpPath, JSON.stringify(this.state, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmpPath, this.filePath);
+  }
+
+  async close() {
+    // No open network handles for local JSON store.
   }
 
   /** @param {string} type @param {Record<string, string | number | boolean | null>} detail */

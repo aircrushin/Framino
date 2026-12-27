@@ -5,6 +5,9 @@ import { resolve, sep } from 'node:path';
 /**
  * @typedef {'disabled' | 'test' | 'live'} PaymentMode
  * @typedef {'sandbox' | 'stripe' | 'lemonsqueezy'} PaymentProvider
+ * @typedef {'json' | 'postgres'} StoreAdapterKind
+ * @typedef {'memory' | 'resend' | 'postmark' | 'webhook'} EmailProviderKind
+ * @typedef {'local' | 's3'} ArtifactsStorageKind
  *
  * @typedef {object} WebConfig
  * @property {number} port
@@ -25,6 +28,27 @@ import { resolve, sep } from 'node:path';
  * @property {string} licensePrivateKeyPem
  * @property {string} licensePublicKeyPem
  * @property {string} licenseKeyFingerprint
+ * @property {StoreAdapterKind} storeAdapter
+ * @property {string} databaseUrl
+ * @property {string} pgSslMode
+ * @property {boolean} pgAutoMigrate
+ * @property {EmailProviderKind} emailProvider
+ * @property {string} emailFrom
+ * @property {string} emailApiUrl
+ * @property {string} resendApiKey
+ * @property {string} postmarkServerToken
+ * @property {string} emailWebhookUrl
+ * @property {string} emailWebhookSecret
+ * @property {string} emailWebhookBearerToken
+ * @property {ArtifactsStorageKind} artifactsStorage
+ * @property {string} artifactsS3Bucket
+ * @property {string} artifactsS3Region
+ * @property {string} artifactsS3Endpoint
+ * @property {string} artifactsS3Prefix
+ * @property {string} artifactsS3AccessKeyId
+ * @property {string} artifactsS3SecretAccessKey
+ * @property {boolean} artifactsS3ForcePathStyle
+ * @property {string} artifactsManifestPublicKeyPem
  * @property {string} dataDir
  * @property {string} privateArtifactsDir
  * @property {number} downloadTtlSeconds
@@ -52,6 +76,20 @@ export function keyFingerprint(publicKeyPem) {
   return createHash('sha256').update(publicKeyPem).digest('hex').slice(0, 16);
 }
 
+/** @param {string} raw @param {string} name */
+function validateHttpUrl(raw, name) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new TypeError(`Invalid ${name}: ${raw}`);
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new TypeError(`${name} must use http or https.`);
+  }
+  return parsed;
+}
+
 /**
  * Load and validate runtime configuration with strict fail-closed live payment guards.
  * @param {Record<string, string | undefined>} [env]
@@ -64,19 +102,43 @@ export function loadConfig(env = process.env) {
   }
   const host = (env.HOST ?? '127.0.0.1').trim() || '127.0.0.1';
   const rawUrl = (env.FRAMINO_PUBLIC_URL ?? `http://${host}:${port || 4173}`).trim().replace(/\/+$/, '');
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(rawUrl);
-  } catch {
-    throw new TypeError(`Invalid FRAMINO_PUBLIC_URL: ${rawUrl}`);
-  }
-  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-    throw new TypeError(`FRAMINO_PUBLIC_URL must use http or https: ${rawUrl}`);
-  }
+  validateHttpUrl(rawUrl, 'FRAMINO_PUBLIC_URL');
 
-  const statelessRuntime = env.VERCEL === '1'
-    || env.VERCEL === 'true'
-    || env.FRAMINO_STATELESS_RUNTIME === 'true';
+  // Persistence store selection: local JSON default, PostgreSQL when DATABASE_URL is configured.
+  const databaseUrl = (env.FRAMINO_DATABASE_URL ?? env.DATABASE_URL ?? '').trim();
+  const rawStoreAdapter = (env.FRAMINO_STORE_ADAPTER ?? 'auto').trim().toLowerCase();
+  if (rawStoreAdapter !== 'auto' && rawStoreAdapter !== 'json' && rawStoreAdapter !== 'postgres') {
+    throw new TypeError(`Unsupported FRAMINO_STORE_ADAPTER: ${rawStoreAdapter}`);
+  }
+  /** @type {StoreAdapterKind} */
+  const storeAdapter = rawStoreAdapter === 'auto'
+    ? (databaseUrl ? 'postgres' : 'json')
+    : rawStoreAdapter;
+  if (storeAdapter === 'postgres') {
+    if (!databaseUrl) {
+      throw new Error('FRAMINO_STORE_ADAPTER=postgres requires DATABASE_URL or FRAMINO_DATABASE_URL.');
+    }
+    let parsedDb;
+    try {
+      parsedDb = new URL(databaseUrl);
+    } catch {
+      throw new TypeError('Invalid DATABASE_URL format.');
+    }
+    if (parsedDb.protocol !== 'postgres:' && parsedDb.protocol !== 'postgresql:') {
+      throw new TypeError('DATABASE_URL must use postgres:// or postgresql:// protocol.');
+    }
+  }
+  const pgSslMode = (env.FRAMINO_PG_SSL_MODE ?? '').trim().toLowerCase();
+  if (pgSslMode && !['disable', 'prefer', 'require', 'verify-ca', 'verify-full'].includes(pgSslMode)) {
+    throw new TypeError(`Unsupported FRAMINO_PG_SSL_MODE: ${pgSslMode}`);
+  }
+  const pgAutoMigrate = env.FRAMINO_PG_AUTO_MIGRATE === 'true';
+
+  // Serverless / multi-instance deployments stay disabled unless backed by a shared DB adapter.
+  const isVercel = env.VERCEL === '1' || env.VERCEL === 'true';
+  const explicitStateless = env.FRAMINO_STATELESS_RUNTIME === 'true';
+  const statelessRuntime = (isVercel || explicitStateless) && storeAdapter !== 'postgres';
+
   const rawMode = statelessRuntime
     ? 'disabled'
     : (env.FRAMINO_PAYMENT_MODE ?? 'disabled').trim().toLowerCase();
@@ -102,6 +164,51 @@ export function loadConfig(env = process.env) {
   const lemonSqueezyStoreId = (env.LEMONSQUEEZY_STORE_ID ?? '').trim();
   const lemonSqueezyVariantId = (env.LEMONSQUEEZY_VARIANT_ID ?? '').trim();
   const lemonSqueezyWebhookSecret = (env.LEMONSQUEEZY_WEBHOOK_SECRET ?? '').trim();
+
+  // Transactional email delivery configuration.
+  const resendApiKey = (env.RESEND_API_KEY ?? '').trim();
+  const postmarkServerToken = (env.POSTMARK_SERVER_TOKEN ?? '').trim();
+  const emailWebhookUrl = (env.FRAMINO_EMAIL_WEBHOOK_URL ?? '').trim();
+  const emailWebhookSecret = (env.FRAMINO_EMAIL_WEBHOOK_SECRET ?? '').trim();
+  const emailWebhookBearerToken = (env.FRAMINO_EMAIL_WEBHOOK_BEARER_TOKEN ?? '').trim();
+  const emailApiUrl = (env.FRAMINO_EMAIL_API_URL ?? '').trim();
+  const emailFrom = (env.FRAMINO_EMAIL_FROM ?? 'Framino <noreply@framino.dev>').trim();
+  const rawEmailProvider = (env.FRAMINO_EMAIL_PROVIDER ?? 'auto').trim().toLowerCase();
+  if (!['auto', 'memory', 'resend', 'postmark', 'webhook'].includes(rawEmailProvider)) {
+    throw new TypeError(`Unsupported FRAMINO_EMAIL_PROVIDER: ${rawEmailProvider}`);
+  }
+  /** @type {EmailProviderKind} */
+  const emailProvider = rawEmailProvider === 'auto'
+    ? (resendApiKey ? 'resend' : postmarkServerToken ? 'postmark' : emailWebhookUrl ? 'webhook' : 'memory')
+    : /** @type {EmailProviderKind} */ (rawEmailProvider);
+  if (emailWebhookUrl) validateHttpUrl(emailWebhookUrl, 'FRAMINO_EMAIL_WEBHOOK_URL');
+  if (emailApiUrl) validateHttpUrl(emailApiUrl, 'FRAMINO_EMAIL_API_URL');
+
+  // Remote private artifact storage (S3 / R2 / MinIO) vs controlled local directory.
+  const artifactsS3Bucket = (env.FRAMINO_ARTIFACTS_S3_BUCKET ?? '').trim();
+  const artifactsS3Region = (env.FRAMINO_ARTIFACTS_S3_REGION ?? 'auto').trim() || 'auto';
+  const artifactsS3Endpoint = (env.FRAMINO_ARTIFACTS_S3_ENDPOINT ?? '').trim();
+  const artifactsS3Prefix = (env.FRAMINO_ARTIFACTS_S3_PREFIX ?? 'releases').trim();
+  const artifactsS3AccessKeyId = (env.FRAMINO_ARTIFACTS_S3_ACCESS_KEY_ID ?? '').trim();
+  const artifactsS3SecretAccessKey = (env.FRAMINO_ARTIFACTS_S3_SECRET_ACCESS_KEY ?? '').trim();
+  const artifactsS3ForcePathStyle = (env.FRAMINO_ARTIFACTS_S3_FORCE_PATH_STYLE ?? 'true').trim().toLowerCase() !== 'false';
+  const artifactsManifestPublicKeyPem = decodePemB64(env.FRAMINO_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64);
+  if (artifactsS3Endpoint) validateHttpUrl(artifactsS3Endpoint, 'FRAMINO_ARTIFACTS_S3_ENDPOINT');
+
+  const rawArtifactsStorage = (env.FRAMINO_ARTIFACTS_STORAGE ?? 'auto').trim().toLowerCase();
+  if (!['auto', 'local', 's3'].includes(rawArtifactsStorage)) {
+    throw new TypeError(`Unsupported FRAMINO_ARTIFACTS_STORAGE: ${rawArtifactsStorage}`);
+  }
+  /** @type {ArtifactsStorageKind} */
+  const artifactsStorage = rawArtifactsStorage === 'auto'
+    ? (artifactsS3Bucket ? 's3' : 'local')
+    : /** @type {ArtifactsStorageKind} */ (rawArtifactsStorage);
+
+  if (artifactsStorage === 's3') {
+    if (!artifactsS3Bucket || !artifactsS3AccessKeyId || !artifactsS3SecretAccessKey) {
+      throw new Error('FRAMINO_ARTIFACTS_STORAGE=s3 requires FRAMINO_ARTIFACTS_S3_BUCKET, FRAMINO_ARTIFACTS_S3_ACCESS_KEY_ID, and FRAMINO_ARTIFACTS_S3_SECRET_ACCESS_KEY.');
+    }
+  }
 
   // Strict safety guard: never accidentally enable live charging.
   if (paymentMode === 'live') {
@@ -130,8 +237,20 @@ export function loadConfig(env = process.env) {
     if (!env.FRAMINO_LICENSE_PRIVATE_KEY_B64?.trim() || !env.FRAMINO_LICENSE_PUBLIC_KEY_B64?.trim()) {
       throw new Error('Live mode requires persistent Ed25519 license keys.');
     }
-    if (!env.FRAMINO_PRIVATE_ARTIFACTS_DIR?.trim()) {
-      throw new Error('Live mode requires FRAMINO_PRIVATE_ARTIFACTS_DIR pointing to private release packages.');
+    if (artifactsStorage === 'local' && !env.FRAMINO_PRIVATE_ARTIFACTS_DIR?.trim()) {
+      throw new Error('Live mode requires FRAMINO_PRIVATE_ARTIFACTS_DIR or S3/R2 private artifact storage.');
+    }
+    if (emailProvider === 'memory') {
+      throw new Error('Live mode requires a transactional email provider (resend, postmark, or webhook) for buyer login codes.');
+    }
+    if (emailProvider === 'resend' && !resendApiKey) {
+      throw new Error('Live resend email delivery requires RESEND_API_KEY.');
+    }
+    if (emailProvider === 'postmark' && !postmarkServerToken) {
+      throw new Error('Live postmark email delivery requires POSTMARK_SERVER_TOKEN.');
+    }
+    if (emailProvider === 'webhook' && !emailWebhookUrl) {
+      throw new Error('Live webhook email delivery requires FRAMINO_EMAIL_WEBHOOK_URL.');
     }
   }
 
@@ -231,6 +350,27 @@ export function loadConfig(env = process.env) {
     licensePrivateKeyPem,
     licensePublicKeyPem,
     licenseKeyFingerprint: keyFingerprint(licensePublicKeyPem),
+    storeAdapter,
+    databaseUrl,
+    pgSslMode,
+    pgAutoMigrate,
+    emailProvider,
+    emailFrom,
+    emailApiUrl,
+    resendApiKey,
+    postmarkServerToken,
+    emailWebhookUrl,
+    emailWebhookSecret,
+    emailWebhookBearerToken,
+    artifactsStorage,
+    artifactsS3Bucket,
+    artifactsS3Region,
+    artifactsS3Endpoint,
+    artifactsS3Prefix,
+    artifactsS3AccessKeyId,
+    artifactsS3SecretAccessKey,
+    artifactsS3ForcePathStyle,
+    artifactsManifestPublicKeyPem,
     dataDir,
     privateArtifactsDir,
     downloadTtlSeconds,
