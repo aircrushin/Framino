@@ -256,9 +256,13 @@ test('Studio project brand controls persist in film.html, sync native motion wit
 test('Studio enforces iframe sandbox isolation on viewer and motion previews and keeps untrusted HTML read-only', { timeout: 90_000 }, async () => {
   const untrustedHtml = `<!doctype html><html><body><main id="stage">Untrusted</main><script>
     window.film = { duration: 2, frame() {} };
+    let popup = null;
     try { window.top.location = 'about:blank'; } catch {}
-    try { window.open('https://example.com'); } catch {}
+    try { popup = window.open('https://example.com'); } catch {}
     try { alert('blocked'); } catch {}
+    const stage = document.getElementById('stage');
+    stage.dataset.popupOpened = String(Boolean(popup));
+    stage.dataset.probeDone = 'true';
   </script></body></html>`;
   await withStudioProject(async root => {
     await writeFile(join(root, 'scenes/untrusted.html'), untrustedHtml);
@@ -278,6 +282,15 @@ test('Studio enforces iframe sandbox isolation on viewer and motion previews and
     await page.goto(targetUrl);
     const viewerFrame = page.locator('[data-viewer-picture] iframe').first();
     await viewerFrame.waitFor({ state: 'visible' });
+    // Wait for the untrusted scene <script> to finish attempting navigation, popup, and alert before asserting.
+    const sceneProbe = page
+      .frameLocator('[data-viewer-picture] iframe')
+      .first()
+      .frameLocator('iframe')
+      .first()
+      .locator('#stage[data-probe-done="true"]');
+    await sceneProbe.waitFor({ state: 'attached' });
+    assert.equal(await sceneProbe.getAttribute('data-popup-opened'), 'false', 'untrusted clip must not open popups');
     assert.equal(await viewerFrame.getAttribute('sandbox'), 'allow-scripts allow-same-origin');
     assert.equal(await viewerFrame.getAttribute('referrerpolicy'), 'no-referrer');
     const viewerSrc = await viewerFrame.getAttribute('src');

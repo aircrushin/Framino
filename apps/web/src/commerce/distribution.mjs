@@ -117,7 +117,7 @@ export async function createSignedDownloadGrant({
   email,
   sku,
   version,
-  nowSec = Math.floor(Date.now() / 1000),
+  nowSec,
   fetchImpl = fetch,
 }) {
   if (!SAFE_SKU.test(sku) || !SAFE_VERSION.test(version)) {
@@ -141,7 +141,18 @@ export async function createSignedDownloadGrant({
     throw new DistributionError(inspected.reason, 503, 'artifact_unavailable');
   }
 
-  const exp = nowSec + config.downloadTtlSeconds;
+  await store.recordAudit('distribution.grant_issued', {
+    email: entitlement.buyerEmail,
+    sku,
+    version,
+    licenseId: entitlement.licenseId,
+    ttlSeconds: config.downloadTtlSeconds,
+    storage: adapter.mode,
+  });
+
+  // Compute expiry after async storage and audit operations so short TTL grants do not expire in flight.
+  const issuedAtSec = nowSec ?? Math.floor(Date.now() / 1000);
+  const exp = issuedAtSec + config.downloadTtlSeconds;
   const payloadObj = {
     email: entitlement.buyerEmail,
     sku: entitlement.sku,
@@ -153,15 +164,6 @@ export async function createSignedDownloadGrant({
   const sig = createHmac('sha256', config.sessionSecret).update(payloadB64, 'utf8').digest('base64url');
   const token = `${payloadB64}.${sig}`;
   const url = `${config.publicUrl}/api/distribution/download?token=${encodeURIComponent(token)}`;
-
-  await store.recordAudit('distribution.grant_issued', {
-    email: entitlement.buyerEmail,
-    sku,
-    version,
-    licenseId: entitlement.licenseId,
-    ttlSeconds: config.downloadTtlSeconds,
-    storage: adapter.mode,
-  });
 
   return {
     downloadUrl: url,

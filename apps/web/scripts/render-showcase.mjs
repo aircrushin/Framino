@@ -13,7 +13,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -673,6 +673,8 @@ function renderSpec(spec, workRoot) {
   const rawMp4 = join(projectDir, `${spec.id}-raw.mp4`);
   const outMp4 = join(MEDIA_DIR, `${spec.id}.mp4`);
   const outPoster = join(MEDIA_DIR, `${spec.id}-poster.jpg`);
+  const tmpMp4 = join(MEDIA_DIR, `.${spec.id}.${process.pid}.tmp.mp4`);
+  const tmpPoster = join(MEDIA_DIR, `.${spec.id}.${process.pid}.tmp-poster.jpg`);
 
   const renderRes = spawnSync(
     process.execPath,
@@ -683,32 +685,42 @@ function renderSpec(spec, workRoot) {
     throw new Error(`openfilm render failed for ${spec.id}:\n${renderRes.stdout}\n${renderRes.stderr}`);
   }
 
-  // Web-stream optimization (+faststart, H.264 yuv420p CRF 24) while preserving exact 1080p 24fps geometry.
-  const optRes = spawnSync(
-    'ffmpeg',
-    ['-y', '-i', rawMp4, '-c:v', 'libx264', '-preset', 'medium', '-crf', '24', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', outMp4],
-    { encoding: 'utf8' },
-  );
-  if (optRes.status !== 0) {
-    throw new Error(`ffmpeg web optimization failed for ${spec.id}: ${optRes.stderr}`);
-  }
+  try {
+    // Web-stream optimization (+faststart, H.264 yuv420p CRF 24) into a staging file on the same filesystem.
+    const optRes = spawnSync(
+      'ffmpeg',
+      ['-y', '-i', rawMp4, '-c:v', 'libx264', '-preset', 'medium', '-crf', '24', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', tmpMp4],
+      { encoding: 'utf8' },
+    );
+    if (optRes.status !== 0) {
+      throw new Error(`ffmpeg web optimization failed for ${spec.id}: ${optRes.stderr}`);
+    }
 
-  const posterRes = spawnSync(
-    'ffmpeg',
-    ['-y', '-ss', String(spec.posterSec), '-i', outMp4, '-vframes', '1', '-q:v', '3', outPoster],
-    { encoding: 'utf8' },
-  );
-  if (posterRes.status !== 0) {
-    throw new Error(`ffmpeg poster extraction failed for ${spec.id}: ${posterRes.stderr}`);
-  }
+    const posterRes = spawnSync(
+      'ffmpeg',
+      ['-y', '-ss', String(spec.posterSec), '-i', tmpMp4, '-vframes', '1', '-q:v', '3', tmpPoster],
+      { encoding: 'utf8' },
+    );
+    if (posterRes.status !== 0) {
+      throw new Error(`ffmpeg poster extraction failed for ${spec.id}: ${posterRes.stderr}`);
+    }
 
-  const verified = probeVideo(outMp4);
-  const expectedW = spec.aspectRatio === '9:16' ? 1080 : 1920;
-  const expectedH = spec.aspectRatio === '9:16' ? 1920 : 1080;
-  if (verified.width !== expectedW || verified.height !== expectedH || verified.codec !== 'h264') {
-    throw new Error(`ffprobe verification failed for ${spec.id}: ${JSON.stringify(verified)}`);
+    const verified = probeVideo(tmpMp4);
+    const expectedW = spec.aspectRatio === '9:16' ? 1080 : 1920;
+    const expectedH = spec.aspectRatio === '9:16' ? 1920 : 1080;
+    if (verified.width !== expectedW || verified.height !== expectedH || verified.codec !== 'h264') {
+      throw new Error(`ffprobe verification failed for ${spec.id}: ${JSON.stringify(verified)}`);
+    }
+
+    // Atomically publish verified MP4 and poster into MEDIA_DIR only after all checks pass.
+    renameSync(tmpMp4, outMp4);
+    renameSync(tmpPoster, outPoster);
+    return { slot: spec.slot, id: spec.id, aspectRatio: spec.aspectRatio, mediaFile: `${spec.id}.mp4`, posterFile: `${spec.id}-poster.jpg`, verified };
+  } catch (err) {
+    rmSync(tmpMp4, { force: true });
+    rmSync(tmpPoster, { force: true });
+    throw err;
   }
-  return { slot: spec.slot, id: spec.id, aspectRatio: spec.aspectRatio, mediaFile: `${spec.id}.mp4`, posterFile: `${spec.id}-poster.jpg`, verified };
 }
 
 const selectedSlots = values.slots

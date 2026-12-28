@@ -5,9 +5,10 @@ import { filmHtml, readFilmFile } from '../../../../src/film-doc.mjs';
 import { applyOps } from '../../../server/ops.mjs';
 import { inverse } from '../editor/undo.ts';
 import {
-  applyBrandToScene, BRAND_ATTRS, BRAND_FONTS, brandFontOfClip, brandPersistOps, brandValid, DEFAULT_BRAND,
-  fieldValid, hasStrictMotionCsp, lengthOf, listSettings, manualKeysOf, mergeMotionKit, motionChange, motionOp,
-  previewPage, readMotion, readProjectBrand, renderMotion, replaceScene, withBrandOverrides,
+  APPLIED_BRAND_NAME_ATTR, appliedBrandNameOf, applyBrandToScene, BRAND_ATTRS, BRAND_FONTS, brandFontOfClip,
+  brandPersistOps, brandValid, DEFAULT_BRAND, fieldValid, hasStrictMotionCsp, lengthOf, listSettings,
+  manualKeysOf, mergeMotionKit, motionChange, motionOp, previewPage, readMotion, readProjectBrand,
+  renderMotion, replaceScene, withAppliedBrandAttrs, withBrandOverrides,
   type BrandConfig, type MotionDefinition, type Scene,
 } from './framino-motion.ts';
 import type { Film } from '../api';
@@ -258,4 +259,42 @@ test('sandbox preview CSP hardening blocks directive injection and unverified te
   }
   const weakened = page.replace("connect-src 'none'", "connect-src https://evil.example");
   assert.equal(previewPage(weakened, 'http://localhost:4849/p/project/'), weakened);
+});
+
+test('CR-21 & CR-23: Save-then-Apply preserves prior synced brand name and readProjectBrand ignores locked tracks when unlocked clips exist', () => {
+  const brandDef = definitions.find(d => d.id === 'brand-reveal')!;
+  const brandA: BrandConfig = { name: 'Acme', initials: 'AC', accentColor: '#1d4ed8', background: '#0f172a', fontStack: 'default' };
+  const brandB: BrandConfig = { ...brandA, name: 'Nova' };
+  const brandC: BrandConfig = { ...brandA, name: 'Orbit' };
+
+  // CR-21: Clip synced with Acme, then user clicks Save with Nova (without Apply), then Save with Orbit, then Apply.
+  const baseClip = fixture(brandDef).clip;
+  const syncedSceneA = applyBrandToScene(brandDef, fixture(brandDef).scene, brandA);
+  assert.equal(syncedSceneA.props.title, 'Acme');
+  const clipAfterA = { ...baseClip, attrs: withAppliedBrandAttrs(baseClip.attrs, brandA) };
+  assert.equal(clipAfterA.attrs?.[APPLIED_BRAND_NAME_ATTR], 'Acme');
+
+  const filmAfterSaveB = applyOps(structuredClone({ tracks: [{ clips: [clipAfterA] }] }), brandPersistOps({ tracks: [{ clips: [clipAfterA] }] }, brandB)) as Film;
+  const clipAfterSaveB = filmAfterSaveB.tracks[0].clips[0];
+  assert.equal(clipAfterSaveB.attrs?.[BRAND_ATTRS.name], 'Nova');
+  assert.equal(clipAfterSaveB.attrs?.[APPLIED_BRAND_NAME_ATTR], 'Acme', 'Save preserves previously synced HTML brand name');
+
+  const filmAfterSaveC = applyOps(structuredClone(filmAfterSaveB), brandPersistOps(filmAfterSaveB, brandC)) as Film;
+  const clipAfterSaveC = filmAfterSaveC.tracks[0].clips[0];
+  assert.equal(clipAfterSaveC.attrs?.[BRAND_ATTRS.name], 'Orbit');
+  assert.equal(clipAfterSaveC.attrs?.[APPLIED_BRAND_NAME_ATTR], 'Acme');
+
+  // Subsequent Apply passes appliedBrandNameOf(clip) so Acme in scene HTML is replaced with Orbit.
+  const appliedSceneC = applyBrandToScene(brandDef, syncedSceneA, brandC, {
+    previousBrand: { ...brandC, name: appliedBrandNameOf(clipAfterSaveC, brandC.name) },
+  });
+  assert.equal(appliedSceneC.props.title, 'Orbit');
+
+  // CR-23: Locked track carrying stale Brand A does not shadow unlocked clips.
+  const unlockedNoBrand = { ...baseClip, id: 'unlocked-1', attrs: { 'data-framino-motion': brandDef.id, 'data-framino-motion-version': brandDef.version } };
+  const unlockedWithB = { ...baseClip, id: 'unlocked-2', attrs: withAppliedBrandAttrs(baseClip.attrs, brandB) };
+  assert.deepEqual(readProjectBrand({ tracks: [{ locked: true, clips: [clipAfterA] }, { clips: [unlockedNoBrand] }] }), DEFAULT_BRAND);
+  assert.deepEqual(readProjectBrand({ tracks: [{ locked: true, clips: [clipAfterA] }, { clips: [unlockedWithB] }] }), brandB);
+  // All-locked film still falls back to locked clip brand.
+  assert.deepEqual(readProjectBrand({ tracks: [{ locked: true, clips: [clipAfterA] }] }), brandA);
 });

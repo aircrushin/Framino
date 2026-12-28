@@ -145,7 +145,9 @@ export function BrandControls({
       setBusy(null);
     }
   };
+  const isBusy = Boolean(busy);
   const clearColor = (field: 'accentColor' | 'background') => {
+    if (isBusy) return;
     setNotice(null);
     setDraft(prev => ({ ...prev, [field]: '' }));
   };
@@ -154,14 +156,14 @@ export function BrandControls({
     const ok = val === '' || /^#[0-9a-f]{6}$/i.test(val);
     return <label className={row}>{t(key(labelKey))}
       <span className={FIELD}>
-        <input type="color" aria-label={t(key(labelKey))} className="ml-1 h-5 w-6"
+        <input type="color" aria-label={t(key(labelKey))} className="ml-1 h-5 w-6" disabled={isBusy}
           value={/^#[0-9a-f]{6}$/i.test(val) ? val : fallback}
           onChange={e => { setNotice(null); setDraft(prev => ({ ...prev, [field]: e.target.value })); }} />
-        <input className={`${INPUT} pl-2`} aria-label={t(key(labelKey))} type="text" name={name}
+        <input className={`${INPUT} pl-2`} aria-label={t(key(labelKey))} type="text" name={name} disabled={isBusy}
           placeholder={fallback} aria-invalid={!ok} value={val}
           onChange={e => { setNotice(null); setDraft(prev => ({ ...prev, [field]: e.target.value })); }} />
-        {val ? <button type="button" aria-label={t(key('brandClear'))} title={t(key('brandClear'))}
-          className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+        {val ? <button type="button" disabled={isBusy} aria-label={t(key('brandClear'))} title={t(key('brandClear'))}
+          className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:opacity-50"
           onClick={e => { e.preventDefault(); clearColor(field); }}><X size={11} /></button> : null}
       </span>
     </label>;
@@ -169,20 +171,20 @@ export function BrandControls({
   return <Section id="framino-brand" title={t(key('brandTab'))}>
     <label className={row}>{t(key('brandName'))}
       <span className={FIELD}>
-        <input className={`${INPUT} pl-2`} type="text" name="brandName" maxLength={36} placeholder={t(key('brandNamePlaceholder'))}
+        <input className={`${INPUT} pl-2`} type="text" name="brandName" maxLength={36} disabled={isBusy} placeholder={t(key('brandNamePlaceholder'))}
           value={draft.name} onChange={e => { setNotice(null); setDraft(prev => ({ ...prev, name: e.target.value })); }} />
       </span>
     </label>
     <label className={row}>{t(key('initials'))}
       <span className={FIELD}>
-        <input className={`${INPUT} pl-2`} type="text" name="brandInitials" maxLength={4} placeholder="FR"
+        <input className={`${INPUT} pl-2`} type="text" name="brandInitials" maxLength={4} disabled={isBusy} placeholder="FR"
           value={draft.initials} onChange={e => { setNotice(null); setDraft(prev => ({ ...prev, initials: e.target.value })); }} />
       </span>
     </label>
     {colorRow('accentColor', 'brandAccent', 'accentColor', '#64836D')}
     {colorRow('background', 'brandBackground', 'background', '#F5F7F1')}
     <label className={row}>{t(key('brandFont'))}
-      <select name="brandFont" className={select} value={draft.fontStack}
+      <select name="brandFont" className={select} disabled={isBusy} value={draft.fontStack}
         onChange={e => { setNotice(null); setDraft(prev => ({ ...prev, fontStack: e.target.value as BrandFont })); }}>
         {BRAND_FONT_IDS.map(id => <option key={id} value={id}>{t(key(`font.${id}`))}</option>)}
       </select>

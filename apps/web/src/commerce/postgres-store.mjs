@@ -25,9 +25,30 @@ import { createPgExecutor } from './pg-wire.mjs';
 export const MIGRATION_001_VERSION = '001_commerce_schema';
 export const MIGRATION_001_PATH = resolve(APP_ROOT, 'migrations', '001_commerce_schema.sql');
 
-/** @param {unknown} value @returns {string} */
-function toIso(value) {
+/**
+ * Normalize PostgreSQL TIMESTAMPTZ values (Date objects from `pg` or raw PG text from `PgWireClient`
+ * such as `2026-12-27 12:00:00.123+00`, `+00:00`, or without fractional seconds) into canonical
+ * JavaScript ISO-8601 UTC strings matching `Date.prototype.toISOString()`.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function toIso(value) {
   if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const pgMatch = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(trimmed);
+    if (pgMatch) {
+      let tz = pgMatch[3];
+      if (/^[+-]\d{2}$/.test(tz)) tz = `${tz}:00`;
+      else if (/^[+-]\d{4}$/.test(tz)) tz = `${tz.slice(0, 3)}:${tz.slice(3)}`;
+      const ms = Date.parse(`${pgMatch[1]}T${pgMatch[2]}${tz}`);
+      if (Number.isFinite(ms)) return new Date(ms).toISOString();
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+    return trimmed;
+  }
   return String(value ?? '');
 }
 
@@ -163,7 +184,7 @@ function mapChallengeRow(row) {
 }
 
 export class PostgresCommerceStore {
-  /** @param {{ databaseUrl?: string, sslMode?: string, executor?: PgQueryExecutor, autoMigrate?: boolean }} options */
+  /** @param {{ databaseUrl?: string, sslMode?: string, executor?: PgQueryExecutor, autoMigrate?: boolean, inTransaction?: boolean }} options */
   constructor(options = {}) {
     if (!options.executor && !options.databaseUrl) {
       throw new Error('PostgresCommerceStore requires either DATABASE_URL or an explicit SQL executor.');
@@ -171,14 +192,47 @@ export class PostgresCommerceStore {
     this.isShared = true;
     this.adapterName = 'postgres';
     this.autoMigrate = options.autoMigrate === true;
+    this.#inTransaction = options.inTransaction === true;
     /** @type {PgQueryExecutor} */
     this.executor = options.executor ?? createPgExecutor(String(options.databaseUrl), { sslMode: options.sslMode });
     /** @type {Promise<void> | null} */
     this.#migrationPromise = null;
+    /** @type {Promise<void>} */
+    this.#txQueue = Promise.resolve();
   }
 
   /** @type {Promise<void> | null} */
   #migrationPromise;
+  /** @type {boolean} */
+  #inTransaction;
+  /** @type {Promise<void>} */
+  #txQueue;
+
+  /**
+   * Run a unit of work inside a single PostgreSQL transaction on one dedicated connection.
+   * @template T
+   * @param {(txStore: PostgresCommerceStore) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  async withTransaction(fn) {
+    await this.#ensureReady();
+    if (this.#inTransaction) {
+      return fn(this);
+    }
+    if (this.executor.transaction) {
+      return this.executor.transaction(async (txExec) => {
+        const txStore = new PostgresCommerceStore({ executor: txExec, autoMigrate: false, inTransaction: true });
+        return fn(txStore);
+      });
+    }
+    const run = async () => {
+      const txStore = new PostgresCommerceStore({ executor: this.executor, autoMigrate: false, inTransaction: true });
+      return fn(txStore);
+    };
+    const result = this.#txQueue.then(run, run);
+    this.#txQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
 
   async #ensureReady() {
     if (!this.autoMigrate) return;
@@ -277,6 +331,16 @@ export class PostgresCommerceStore {
     return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
   }
 
+  /** @param {string} id */
+  async getOrderForUpdate(id) {
+    await this.#ensureReady();
+    const res = await this.executor.query(
+      'SELECT * FROM framino_orders WHERE id = $1 LIMIT 1 FOR UPDATE',
+      [id],
+    );
+    return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
+  }
+
   /** @param {string} email */
   async listOrdersByEmail(email) {
     await this.#ensureReady();
@@ -286,6 +350,47 @@ export class PostgresCommerceStore {
       [normalized],
     );
     return res.rows.map(mapOrderRow);
+  }
+
+  /**
+   * Insert an order idempotently on `idempotency_key`; returns existing row on concurrent conflict.
+   * @param {OrderRecord} order
+   */
+  async createOrderIfAbsent(order) {
+    await this.#ensureReady();
+    const res = await this.executor.query(
+      `INSERT INTO framino_orders (
+         id, idempotency_key, provider, provider_session_id, provider_payment_id,
+         provider_charge_id, checkout_url, sku, product_version, amount_cents,
+         currency, buyer_email, mode, status, created_at, updated_at, paid_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING *`,
+      [
+        order.id,
+        order.idempotencyKey,
+        order.provider,
+        order.providerSessionId,
+        order.providerPaymentId,
+        order.providerChargeId,
+        order.checkoutUrl,
+        order.sku,
+        order.productVersion,
+        order.amountCents,
+        order.currency,
+        order.buyerEmail,
+        order.mode,
+        order.status,
+        order.createdAt,
+        order.updatedAt,
+        order.paidAt,
+      ],
+    );
+    if (res.rows[0]) {
+      return { order: mapOrderRow(res.rows[0]), created: true };
+    }
+    const existing = await this.findOrderByIdempotencyKey(order.idempotencyKey);
+    return { order: existing ?? { ...order }, created: false };
   }
 
   /** @param {OrderRecord} order */
@@ -304,7 +409,11 @@ export class PostgresCommerceStore {
          provider_charge_id = EXCLUDED.provider_charge_id,
          checkout_url = EXCLUDED.checkout_url,
          mode = EXCLUDED.mode,
-         status = EXCLUDED.status,
+         status = CASE
+           WHEN framino_orders.status IN ('refunded', 'disputed') AND EXCLUDED.status NOT IN ('refunded', 'disputed')
+             THEN framino_orders.status
+           ELSE EXCLUDED.status
+         END,
          updated_at = EXCLUDED.updated_at,
          paid_at = EXCLUDED.paid_at
        RETURNING *`,
@@ -428,11 +537,14 @@ export class PostgresCommerceStore {
          id, buyer_email, sku, purchased_version, entitled_versions, offline_perpetual,
          status, order_id, license_id, granted_at, revoked_at, revoke_reason
        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12)
-       ON CONFLICT (id) DO UPDATE SET
+       ON CONFLICT (order_id) DO UPDATE SET
          entitled_versions = EXCLUDED.entitled_versions,
-         status = EXCLUDED.status,
-         revoked_at = EXCLUDED.revoked_at,
-         revoke_reason = EXCLUDED.revoke_reason
+         status = CASE
+           WHEN framino_entitlements.status = 'revoked' THEN 'revoked'
+           ELSE EXCLUDED.status
+         END,
+         revoked_at = COALESCE(framino_entitlements.revoked_at, EXCLUDED.revoked_at),
+         revoke_reason = COALESCE(framino_entitlements.revoke_reason, EXCLUDED.revoke_reason)
        RETURNING *`,
       [
         ent.id,
@@ -569,10 +681,78 @@ export class PostgresCommerceStore {
     return res.rows[0] ? mapChallengeRow(res.rows[0]) : null;
   }
 
+  /**
+   * Atomically enforce global, per-email, and per-IP rate limits and insert a new auth challenge
+   * inside a single transaction serialized with a PostgreSQL transaction-scoped advisory lock.
+   * @param {AuthChallengeRecord} challenge
+   * @param {{ maxGlobal: number, maxPerEmail: number, maxPerIp: number, windowMs: number }} limits
+   */
+  async createAuthChallengeWithLimits(challenge, limits) {
+    await this.withTransaction(async (tx) => {
+      await tx.executor.query('SELECT pg_advisory_xact_lock(72849103)');
+      const nowIso = new Date().toISOString();
+      const cutoffIso = new Date(Date.now() - limits.windowMs).toISOString();
+      await tx.executor.query('DELETE FROM framino_auth_challenges WHERE expires_at <= $1', [nowIso]);
+      const countRes = await tx.executor.query('SELECT COUNT(*)::int AS total FROM framino_auth_challenges');
+      if (Number(countRes.rows[0]?.total ?? 0) >= limits.maxGlobal) {
+        throw new TypeError('Too many verification codes are outstanding. Try again later.');
+      }
+      const emailRes = await tx.executor.query(
+        'SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE email = $1 AND created_at >= $2',
+        [challenge.email, cutoffIso],
+      );
+      if (Number(emailRes.rows[0]?.total ?? 0) >= limits.maxPerEmail) {
+        throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+      }
+      if (challenge.clientIp) {
+        const ipRes = await tx.executor.query(
+          'SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE client_ip = $1 AND created_at >= $2',
+          [challenge.clientIp, cutoffIso],
+        );
+        if (Number(ipRes.rows[0]?.total ?? 0) >= limits.maxPerIp) {
+          throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
+        }
+      }
+      await tx.executor.query(
+        `INSERT INTO framino_auth_challenges (id, email, code_hash, created_at, expires_at, used, attempts, client_ip)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          challenge.id,
+          challenge.email,
+          challenge.codeHash,
+          challenge.createdAt,
+          challenge.expiresAt,
+          Boolean(challenge.used),
+          Number(challenge.attempts ?? 0),
+          String(challenge.clientIp ?? ''),
+        ],
+      );
+    });
+  }
+
   /** @param {string} id */
   async markAuthChallengeUsed(id) {
     await this.#ensureReady();
     await this.executor.query('UPDATE framino_auth_challenges SET used = TRUE WHERE id = $1', [id]);
+  }
+
+  /**
+   * Atomically mark an auth challenge used only if it is still unused, unexpired, and below the attempt limit.
+   * @param {string} id
+   * @param {number} [limit]
+   * @returns {Promise<boolean>}
+   */
+  async consumeAuthChallenge(id, limit = 5) {
+    await this.#ensureReady();
+    const nowIso = new Date().toISOString();
+    const res = await this.executor.query(
+      `UPDATE framino_auth_challenges
+       SET used = TRUE
+       WHERE id = $1 AND used = FALSE AND expires_at > $2 AND attempts < $3
+       RETURNING id`,
+      [id, nowIso, limit],
+    );
+    return res.rows.length > 0;
   }
 
   /** @param {string} id @param {number} [limit] */

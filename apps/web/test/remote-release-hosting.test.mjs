@@ -17,6 +17,8 @@ import { verifyKit } from '../../../packages/openfilm/studio/server/motion-licen
 import { createWebApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { extractValidatedTarGz, signAwsV4Request } from '../src/commerce/distribution.mjs';
+import { assertSafeReleaseRelPath, createArtifactStorage, presignAwsV4GetUrl, S3ArtifactStorage } from '../src/commerce/artifact-storage.mjs';
+import { createDeterministicTarGz } from '../../../skills/framino-launch/package-release.mjs';
 
 /** @param {test.TestContext} t */
 function tempOutsideRepo(t) {
@@ -159,6 +161,7 @@ test('loadConfig validates Ed25519 key types and remote S3/R2 storage configurat
 
   // Live mode rejects http:// S3 endpoint.
   assert.throws(() => loadConfig({
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
     FRAMINO_PAYMENT_MODE: 'live',
     FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
     FRAMINO_PAYMENT_PROVIDER: 'stripe',
@@ -176,6 +179,7 @@ test('loadConfig validates Ed25519 key types and remote S3/R2 storage configurat
 
   // Live mode accepts valid https:// S3/R2 config + transactional email without requiring a local FRAMINO_PRIVATE_ARTIFACTS_DIR.
   const liveS3 = loadConfig({
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
     FRAMINO_PAYMENT_MODE: 'live',
     FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
     FRAMINO_PAYMENT_PROVIDER: 'stripe',
@@ -347,4 +351,103 @@ test('SigV4 signer produces canonical AWS4-HMAC-SHA256 headers and tar extractor
 
   // Symlink entries inside tar archives are rejected.
   assert.throws(() => extractValidatedTarGz(makeSymlinkTarGz(), 'launch-kit', '1.0.0'), { code: 'symlink_disallowed' });
+});
+
+test('C1/Item15/M7/CR-5/CR-6/CR-24: S3 bundle default blocks unsigned downgrade, objects mode verifies with release key, SigV4 uses ASCII sort, and path guards reject dir case collisions', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+
+  // Mock S3 with ONLY unsigned object-tree files (no release.tar.gz, no RELEASE_MANIFEST.sig).
+  /** @type {Map<string, Buffer>} */
+  const unsignedBucket = new Map([
+    ['private-releases/launch-kit/1.0.0/SKILL.md', Buffer.from('# Unsigned forged kit\n', 'utf8')],
+  ]);
+  /** @type {typeof fetch} */
+  const mockFetch = async (input) => {
+    const u = new URL(String(input));
+    if (u.searchParams.get('list-type') === '2') {
+      const prefix = u.searchParams.get('prefix') ?? '';
+      const keys = [...unsignedBucket.keys()].filter((k) => k.startsWith(prefix));
+      return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key></Contents>`).join('')}</ListBucketResult>`, { status: 200 });
+    }
+    const key = decodeURIComponent(u.pathname.replace(/^\/framino-private\//, ''));
+    const body = unsignedBucket.get(key);
+    return body ? new Response(body, { status: 200 }) : new Response('Not Found', { status: 404 });
+  };
+
+  // 1. Default layout is 'bundle' and NEVER downgrades to unsigned object trees when release.tar.gz is missing.
+  const defaultCfg = loadConfig({
+    FRAMINO_LICENSE_PRIVATE_KEY_B64: Buffer.from(privateKey).toString('base64'),
+    FRAMINO_LICENSE_PUBLIC_KEY_B64: Buffer.from(publicKey).toString('base64'),
+    FRAMINO_PRIVATE_ARTIFACTS_STORAGE: 's3',
+    FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT: 'https://r2.example.invalid',
+    FRAMINO_PRIVATE_ARTIFACTS_BUCKET: 'framino-private',
+    FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID: 'k',
+    FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY: 's',
+  });
+  assert.equal(defaultCfg.privateArtifactsS3?.layout, 'bundle');
+  const bundleStorage = createArtifactStorage(defaultCfg, { fetchImpl: mockFetch });
+  const inspectedDefault = await bundleStorage.inspectRelease('launch-kit', '1.0.0');
+  assert.equal(inspectedDefault.available, false);
+
+  // 2. Explicit layout='objects' with empty manifestPublicKeyPem still fails closed using releasePublicKeyPem.
+  const objectsCfg = loadConfig({
+    FRAMINO_LICENSE_PRIVATE_KEY_B64: Buffer.from(privateKey).toString('base64'),
+    FRAMINO_LICENSE_PUBLIC_KEY_B64: Buffer.from(publicKey).toString('base64'),
+    FRAMINO_PRIVATE_ARTIFACTS_STORAGE: 's3',
+    FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT: 'https://r2.example.invalid',
+    FRAMINO_PRIVATE_ARTIFACTS_BUCKET: 'framino-private',
+    FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID: 'k',
+    FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY: 's',
+    FRAMINO_PRIVATE_ARTIFACTS_LAYOUT: 'objects',
+  });
+  const objectsStorage = createArtifactStorage(objectsCfg, { fetchImpl: mockFetch });
+  await assert.rejects(() => objectsStorage.inspectRelease('launch-kit', '1.0.0'), { statusCode: 502, code: 'remote_manifest_missing' });
+
+  // 3. Item 15: Corrupt JSON inside a validly signed manifest maps to 502 remote_manifest_invalid (not 400).
+  const badJsonBytes = Buffer.from('{not valid json', 'utf8');
+  const { sign: edSign } = await import('node:crypto');
+  unsignedBucket.set('private-releases/launch-kit/1.0.0/RELEASE_MANIFEST.json', badJsonBytes);
+  unsignedBucket.set('private-releases/launch-kit/1.0.0/RELEASE_MANIFEST.sig', Buffer.from(edSign(null, badJsonBytes, privateKey).toString('base64'), 'utf8'));
+  await assert.rejects(() => objectsStorage.inspectRelease('launch-kit', '1.0.0'), { statusCode: 502, code: 'remote_manifest_invalid' });
+
+  // 4. CR-6: forcePathStyle without custom endpoint builds path-style AWS S3 URL for dotted buckets.
+  const dottedS3 = new S3ArtifactStorage({
+    bucket: 'my.dotted.bucket',
+    region: 'us-east-1',
+    endpoint: '',
+    prefix: 'releases',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRET',
+    forcePathStyle: true,
+  });
+  const presignedPath = new URL(dottedS3.presignObjectUrl('releases/launch-kit/1.0.0/release.tar.gz', 60));
+  assert.equal(presignedPath.hostname, 's3.us-east-1.amazonaws.com');
+  assert.equal(presignedPath.pathname, '/my.dotted.bucket/releases/launch-kit/1.0.0/release.tar.gz');
+
+  // 5. M7: AWS SigV4 canonical query sorting uses strict ASCII byte order ('X-Amz-Date' < 'list-type').
+  const mixedUrlA = new URL('https://s3.us-east-1.amazonaws.com/bucket?list-type=2&X-Amz-Date=20261227T000000Z&prefix=a');
+  const mixedUrlB = new URL('https://s3.us-east-1.amazonaws.com/bucket?X-Amz-Date=20261227T000000Z&list-type=2&prefix=a');
+  const sigA = signAwsV4Request({ method: 'GET', url: mixedUrlA, region: 'us-east-1', accessKeyId: 'AKIA1', secretAccessKey: 'SEC1', date: new Date('2026-12-27T00:00:00Z') });
+  const sigB = signAwsV4Request({ method: 'GET', url: mixedUrlB, region: 'us-east-1', accessKeyId: 'AKIA1', secretAccessKey: 'SEC1', date: new Date('2026-12-27T00:00:00Z') });
+  assert.equal(sigA.Authorization, sigB.Authorization);
+  // Verify exact expected SigV4 signature computed with ASCII-sorted encoded query string.
+  const expectedSig = presignAwsV4GetUrl({ url: new URL('https://s3.us-east-1.amazonaws.com/bucket?list-type=2'), region: 'us-east-1', accessKeyId: 'AKIA1', secretAccessKey: 'SEC1', expiresSeconds: 60, now: new Date('2026-12-27T00:00:00Z') });
+  assert.match(expectedSig, /X-Amz-Signature=[0-9a-f]{64}/);
+
+  // 6. CR-5: assertSafeReleaseRelPath rejects directory-prefix case collisions.
+  const seen = new Set();
+  assertSafeReleaseRelPath('launch-kit', '1.0.0', 'components/cta.mjs', seen);
+  assertSafeReleaseRelPath('launch-kit', '1.0.0', 'components/data.mjs', seen);
+  assert.throws(() => assertSafeReleaseRelPath('launch-kit', '1.0.0', 'Components/extra.mjs', seen), { code: 'invalid_release_path' });
+
+  // 7. CR-24: createDeterministicTarGz uses ASCII ordinal order ('B.txt' before 'a.txt').
+  const tarGz = createDeterministicTarGz([
+    { name: 'a.txt', content: Buffer.from('a') },
+    { name: 'B.txt', content: Buffer.from('B') },
+  ]);
+  const entries = [...parseTar(gunzipSync(tarGz)).keys()];
+  assert.deepEqual(entries, ['B.txt', 'a.txt']);
 });

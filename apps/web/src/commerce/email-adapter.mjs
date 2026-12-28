@@ -12,6 +12,8 @@
  */
 import { createHmac } from 'node:crypto';
 
+const EMAIL_FETCH_TIMEOUT_MS = 15_000;
+
 /**
  * @typedef {'memory' | 'resend' | 'postmark' | 'webhook'} EmailProvider
  *
@@ -125,6 +127,8 @@ export function createEmailSender(config, options = {}) {
         const endpoint = config.emailApiUrl || 'https://api.resend.com/emails';
         const response = await fetchImpl(endpoint, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
           headers: {
             Authorization: `Bearer ${config.resendApiKey}`,
             'Content-Type': 'application/json',
@@ -165,6 +169,8 @@ export function createEmailSender(config, options = {}) {
         const endpoint = config.emailApiUrl || 'https://api.postmarkapp.com/email';
         const response = await fetchImpl(endpoint, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -226,6 +232,8 @@ export function createEmailSender(config, options = {}) {
         }
         const response = await fetchImpl(config.emailWebhookUrl, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
           headers,
           body,
         });

@@ -134,8 +134,10 @@ function emptyState() {
  * @property {(providerPaymentId: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByProviderPayment
  * @property {(providerChargeId: string) => OrderRecord | null | Promise<OrderRecord | null>} findOrderByProviderCharge
  * @property {(id: string) => OrderRecord | null | Promise<OrderRecord | null>} getOrder
+ * @property {(id: string) => OrderRecord | null | Promise<OrderRecord | null>} [getOrderForUpdate]
  * @property {(email: string) => OrderRecord[] | Promise<OrderRecord[]>} listOrdersByEmail
  * @property {(order: OrderRecord) => OrderRecord | Promise<OrderRecord>} saveOrder
+ * @property {(order: OrderRecord) => { order: OrderRecord, created: boolean } | Promise<{ order: OrderRecord, created: boolean }>} [createOrderIfAbsent]
  * @property {(provider: string, eventId: string) => WebhookEventRecord | null | Promise<WebhookEventRecord | null>} getWebhookEvent
  * @property {(record: WebhookEventRecord) => void | Promise<void>} saveWebhookEvent
  * @property {(record: PendingReversal) => boolean | Promise<boolean>} savePendingReversal
@@ -149,11 +151,14 @@ function emptyState() {
  * @property {(tokenHash: string) => SessionRecord | null | Promise<SessionRecord | null>} getSession
  * @property {(tokenHash: string) => void | Promise<void>} deleteSession
  * @property {(challenge: AuthChallengeRecord) => void | Promise<void>} saveAuthChallenge
+ * @property {(challenge: AuthChallengeRecord, limits: { maxGlobal: number, maxPerEmail: number, maxPerIp: number, windowMs: number }) => void | Promise<void>} [createAuthChallengeWithLimits]
  * @property {(id: string) => AuthChallengeRecord | null | Promise<AuthChallengeRecord | null>} getAuthChallenge
  * @property {(id: string) => void | Promise<void>} markAuthChallengeUsed
+ * @property {(id: string, limit?: number) => boolean | Promise<boolean>} [consumeAuthChallenge]
  * @property {(id: string, limit?: number) => boolean | Promise<boolean>} recordAuthChallengeFailure
  * @property {(email: string, windowMs?: number) => number | Promise<number>} countRecentAuthChallenges
  * @property {(clientIp: string, windowMs?: number) => number | Promise<number>} countRecentAuthChallengesByIp
+ * @property {<T>(fn: (txStore: CommerceStoreAdapter) => Promise<T>) => Promise<T>} [withTransaction]
  * @property {() => Promise<void>} [migrate]
  * @property {() => Promise<boolean>} [healthCheck]
  * @property {() => Promise<void>} [close]
@@ -173,6 +178,33 @@ export class CommerceStore {
     this.filePath = this.memoryOnly || !this.dataDir ? '' : join(this.dataDir, 'commerce-state.json');
     /** @type {StoreData} */
     this.state = this.#load();
+    /** @type {Promise<void>} */
+    this.#txQueue = Promise.resolve();
+  }
+
+  /** @type {Promise<void>} */
+  #txQueue;
+
+  /**
+   * Execute a serialized atomic transaction against the JSON/memory store, restoring a snapshot on error.
+   * @template T
+   * @param {(txStore: CommerceStoreAdapter) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  withTransaction(fn) {
+    const run = async () => {
+      const snapshot = structuredClone(this.state);
+      try {
+        return await fn(this);
+      } catch (err) {
+        this.state = snapshot;
+        this.#persist();
+        throw err;
+      }
+    };
+    const result = this.#txQueue.then(run, run);
+    this.#txQueue = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   /** @returns {StoreData} */
@@ -239,6 +271,11 @@ export class CommerceStore {
     return this.state.orders[id] ?? null;
   }
 
+  /** @param {string} id */
+  getOrderForUpdate(id) {
+    return this.getOrder(id);
+  }
+
   /** @param {string} email */
   listOrdersByEmail(email) {
     const normalized = email.trim().toLowerCase();
@@ -248,8 +285,20 @@ export class CommerceStore {
   }
 
   /** @param {OrderRecord} order */
+  createOrderIfAbsent(order) {
+    const existing = this.findOrderByIdempotencyKey(order.idempotencyKey);
+    if (existing) return { order: existing, created: false };
+    return { order: this.saveOrder(order), created: true };
+  }
+
+  /** @param {OrderRecord} order */
   saveOrder(order) {
-    this.state.orders[order.id] = { ...order };
+    const prev = this.state.orders[order.id];
+    const next = { ...order };
+    if (prev && (prev.status === 'refunded' || prev.status === 'disputed') && next.status !== 'refunded' && next.status !== 'disputed') {
+      next.status = prev.status;
+    }
+    this.state.orders[order.id] = next;
     this.#persist();
     return this.state.orders[order.id];
   }
@@ -315,6 +364,19 @@ export class CommerceStore {
 
   /** @param {EntitlementRecord} ent */
   saveEntitlement(ent) {
+    const existing = this.findEntitlementByOrder(ent.orderId);
+    if (existing) {
+      const merged = {
+        ...existing,
+        entitledVersions: [...ent.entitledVersions],
+        status: existing.status === 'revoked' ? 'revoked' : ent.status,
+        revokedAt: existing.revokedAt ?? ent.revokedAt,
+        revokeReason: existing.revokeReason ?? ent.revokeReason,
+      };
+      this.state.entitlements[existing.id] = merged;
+      this.#persist();
+      return merged;
+    }
     this.state.entitlements[ent.id] = { ...ent };
     this.#persist();
     return this.state.entitlements[ent.id];
@@ -386,6 +448,34 @@ export class CommerceStore {
     return this.state.authChallenges[id] ?? null;
   }
 
+  /**
+   * Atomically enforce global, per-email, and per-IP rate limits and save a new auth challenge.
+   * @param {AuthChallengeRecord} challenge
+   * @param {{ maxGlobal: number, maxPerEmail: number, maxPerIp: number, windowMs: number }} limits
+   */
+  createAuthChallengeWithLimits(challenge, limits) {
+    const now = Date.now();
+    for (const [id, existing] of Object.entries(this.state.authChallenges)) {
+      if (Date.parse(existing.expiresAt) <= now) delete this.state.authChallenges[id];
+    }
+    if (Object.keys(this.state.authChallenges).length >= limits.maxGlobal) {
+      this.#persist();
+      throw new TypeError('Too many verification codes are outstanding. Try again later.');
+    }
+    if (this.countRecentAuthChallenges(challenge.email, limits.windowMs) >= limits.maxPerEmail) {
+      throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+    }
+    if (challenge.clientIp && this.countRecentAuthChallengesByIp(challenge.clientIp, limits.windowMs) >= limits.maxPerIp) {
+      throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
+    }
+    this.state.authChallenges[challenge.id] = {
+      ...challenge,
+      attempts: challenge.attempts ?? 0,
+      clientIp: challenge.clientIp ?? '',
+    };
+    this.#persist();
+  }
+
   /** @param {string} id */
   markAuthChallengeUsed(id) {
     const c = this.state.authChallenges[id];
@@ -393,6 +483,21 @@ export class CommerceStore {
       c.used = true;
       this.#persist();
     }
+  }
+
+  /**
+   * Atomically consume a single-use auth challenge only if unused, unexpired, and below attempt limit.
+   * @param {string} id
+   * @param {number} [limit]
+   */
+  consumeAuthChallenge(id, limit = 5) {
+    const c = this.state.authChallenges[id];
+    if (!c || c.used || Date.parse(c.expiresAt) <= Date.now() || (c.attempts ?? 0) >= limit) {
+      return false;
+    }
+    c.used = true;
+    this.#persist();
+    return true;
   }
 
   /**

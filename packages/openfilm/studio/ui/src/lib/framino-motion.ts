@@ -54,6 +54,7 @@ export const BRAND_ATTRS = {
   background: 'data-framino-brand-background',
   fontStack: 'data-framino-brand-font',
 } as const;
+export const APPLIED_BRAND_NAME_ATTR = 'data-framino-brand-applied-name';
 export const MANUAL_ATTR = 'data-framino-manual';
 
 const BRAND_CONTROLLED_PROPS = new Set(['accentColor', 'background', 'initials', 'brandName', 'title', 'label', 'appName']);
@@ -114,15 +115,30 @@ export function withBrandAttrs(attrs: Record<string, string> | undefined, brand:
   return Object.keys(next).length ? next : undefined;
 }
 
+export function withAppliedBrandAttrs(attrs: Record<string, string> | undefined, brand: BrandConfig): Record<string, string> | undefined {
+  const next: Record<string, string> = { ...(withBrandAttrs(attrs, brand) ?? {}) };
+  const trimmedName = brand.name.trim();
+  if (trimmedName) next[APPLIED_BRAND_NAME_ATTR] = trimmedName;
+  else delete next[APPLIED_BRAND_NAME_ATTR];
+  return Object.keys(next).length ? next : undefined;
+}
+
+export function appliedBrandNameOf(clip: Clip, fallback: string): string {
+  return clip.attrs?.[APPLIED_BRAND_NAME_ATTR] ?? clip.attrs?.[BRAND_ATTRS.name] ?? fallback;
+}
+
 function hasBrandAttr(attrs?: Record<string, string>): boolean {
   return Boolean(attrs && Object.values(BRAND_ATTRS).some(key => key in attrs));
 }
 
 export function readProjectBrand(film: Film | null | undefined): BrandConfig {
   if (!film?.tracks?.length) return { ...DEFAULT_BRAND };
-  const clips = film.tracks.flatMap(tr => tr.clips);
-  const carrier = clips.find(c => c.attrs?.['data-framino-motion'] && hasBrandAttr(c.attrs))
+  const findCarrier = (clips: readonly Clip[]) =>
+    clips.find(c => c.attrs?.['data-framino-motion'] && hasBrandAttr(c.attrs))
     ?? clips.find(c => hasBrandAttr(c.attrs));
+  const unlocked = film.tracks.filter(tr => !tr.locked).flatMap(tr => tr.clips);
+  const locked = film.tracks.filter(tr => tr.locked).flatMap(tr => tr.clips);
+  const carrier = findCarrier(unlocked) ?? (unlocked.length === 0 ? findCarrier(locked) : undefined);
   if (!carrier?.attrs) return { ...DEFAULT_BRAND };
   return normalizeBrand({
     name: carrier.attrs[BRAND_ATTRS.name],
@@ -235,8 +251,15 @@ export function brandPersistOps(film: Film, brand: BrandConfig): Op[] {
   const targets = motionClips.length ? motionClips : [unlocked[0]!];
   const ops: Op[] = [];
   for (const clip of targets) {
-    const attrs = withBrandAttrs(clip.attrs, brand);
-    if (JSON.stringify(attrs ?? null) === JSON.stringify(clip.attrs ?? null)) continue;
+    const prevAttrs = clip.attrs;
+    let attrs = withBrandAttrs(prevAttrs, brand);
+    // When saving brand metadata without syncing scene HTML yet, remember the prior synced brand name
+    // so a subsequent Apply still recognizes and replaces brand-managed copy in the scene HTML.
+    const prevName = prevAttrs?.[BRAND_ATTRS.name];
+    if (prevAttrs?.['data-framino-motion'] && prevName && !prevAttrs[APPLIED_BRAND_NAME_ATTR] && prevName !== brand.name.trim()) {
+      attrs = { ...(attrs ?? {}), [APPLIED_BRAND_NAME_ATTR]: prevName };
+    }
+    if (JSON.stringify(attrs ?? null) === JSON.stringify(prevAttrs ?? null)) continue;
     ops.push({ op: 'fields', clip: clip.id, fields: { attrs: attrs ?? null } });
   }
   return ops;
@@ -351,7 +374,7 @@ export function motionOp(
     'data-framino-motion': scene.id, 'data-framino-motion-version': scene.version, 'data-framino-test': 'true',
   };
   if (!source) {
-    if (options?.brand && hasBrandConfig(options.brand)) attrs = withBrandAttrs(attrs, options.brand) ?? attrs;
+    if (options?.brand && hasBrandConfig(options.brand)) attrs = withAppliedBrandAttrs(attrs, options.brand) ?? attrs;
     const overrides = options?.brand ? withBrandOverrides(undefined, options.brand.fontStack) : undefined;
     return { op: 'insert', clip: { src, time: [0, scene.duration], attrs, ...(overrides ? { overrides } : {}) }, at, track: { insert: 0 } };
   }

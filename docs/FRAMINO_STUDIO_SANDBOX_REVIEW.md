@@ -81,7 +81,7 @@ The following boundaries are inherent to OpenFilm's current local-authoring arch
 | --- | --- | --- |
 | `node --test packages/openfilm/studio/ui/src/lib/framino-motion.test.ts` | `hasStrictMotionCsp`, `previewPage` CSP injection & dot-segment traversal rejection, brand round-trip & manual-edit preservation | Pass |
 | `node --test packages/openfilm/studio/server/bridge.test.mjs` | Rejects spoofed `e.source !== parent` messages while keeping valid playback/seek bridge intact | Pass |
-| `node --test packages/openfilm/studio/framino-motion.test.mjs` | Playwright Chromium verifies viewer `sandbox="allow-scripts allow-same-origin"`, Motion Browser `sandbox="allow-scripts"`, `referrerpolicy="no-referrer"`, distinct `filmOrigin`, top-navigation/modal blocking, and read-only enforcement on untrusted HTML | Pass |
+| `node --test packages/openfilm/studio/framino-motion.test.mjs` | Playwright Chromium waits for the untrusted scene `<script>` execution probe (`data-probe-done="true"`) and verifies viewer `sandbox="allow-scripts allow-same-origin"`, Motion Browser `sandbox="allow-scripts"`, `referrerpolicy="no-referrer"`, distinct `filmOrigin`, blocked popups/top-navigation/modals, and read-only enforcement on untrusted HTML | Pass |
 | `node --test packages/openfilm/studio/server/server.test.mjs packages/openfilm/studio/library-trial.test.mjs` | Regression check for server isolation headers and library trial iframe behavior after sandbox hardening | Pass |
 
 ## 7. Gate Verdict

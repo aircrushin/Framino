@@ -845,7 +845,12 @@ export function createWebApp(options = {}) {
           const releases = await Promise.all(
             activeEntitlements.flatMap((ent) =>
               ent.entitledVersions.map(async (version) => {
-                const inspected = await artifactStorage.checkAvailability(ent.sku, version);
+                const inspected = await artifactStorage.checkAvailability(ent.sku, version).catch((err) => ({
+                  available: false,
+                  reason: err instanceof Error ? err.message : 'Private storage check failed.',
+                  fileCount: 0,
+                  storage: artifactStorage.mode,
+                }));
                 return {
                   sku: ent.sku,
                   version,

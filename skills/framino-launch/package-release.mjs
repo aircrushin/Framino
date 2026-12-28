@@ -34,6 +34,11 @@ export const REQUIRED_LAUNCH_KIT_FILES = Object.freeze([
   'components/cta.mjs',
 ]);
 
+/** Deterministic ASCII code-point ordering (independent of host locale). @param {string} a @param {string} b */
+function compareAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** @param {Buffer | string} data */
 function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex');
@@ -50,7 +55,7 @@ export function computeKeyFingerprint(publicKeyPem) {
  * @returns {Buffer}
  */
 export function createDeterministicTarGz(entries) {
-  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = [...entries].sort((a, b) => compareAscii(a.name, b.name));
   /** @type {Buffer[]} */
   const chunks = [];
   for (const entry of sorted) {
@@ -103,7 +108,7 @@ export function validateStagedRelease(stagedDir, { sku = 'launch-kit', version =
   /** @param {string} dir */
   const walk = (dir) => {
     const seen = new Set();
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name))) {
       if (entry.name.startsWith('.') && entry.name !== '.well-known') continue;
       const lower = entry.name.toLowerCase();
       if (dir === releaseReal && RESERVED_GENERATED_NAMES.has(lower)) {

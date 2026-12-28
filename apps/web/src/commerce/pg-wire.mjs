@@ -16,6 +16,7 @@ import tls from 'node:tls';
  * @typedef {object} PgQueryExecutor
  * @property {(sql: string, params?: unknown[]) => Promise<PgQueryResult>} query
  * @property {(sql: string) => Promise<void>} [exec]
+ * @property {<T>(fn: (tx: PgQueryExecutor) => Promise<T>) => Promise<T>} [transaction]
  * @property {() => Promise<void>} [close]
  */
 
@@ -34,7 +35,10 @@ export function parsePostgresUrl(connectionString, options = {}) {
   if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
     throw new TypeError('Invalid DATABASE_URL protocol: expected postgres:// or postgresql://.');
   }
-  const host = parsed.hostname || '127.0.0.1';
+  let host = parsed.hostname || '127.0.0.1';
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
   const port = parsed.port ? Number(parsed.port) : 5432;
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new RangeError('Invalid DATABASE_URL port.');
@@ -43,7 +47,8 @@ export function parsePostgresUrl(connectionString, options = {}) {
   const user = decodeURIComponent(parsed.username || 'postgres');
   const password = decodeURIComponent(parsed.password || '');
   const querySsl = (parsed.searchParams.get('sslmode') ?? options.sslMode ?? '').trim().toLowerCase();
-  const sslMode = querySsl || (host === '127.0.0.1' || host === 'localhost' ? 'disable' : 'require');
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  const sslMode = querySsl || (isLoopback ? 'disable' : 'require');
   return { host, port, database, user, password, sslMode };
 }
 
@@ -171,6 +176,8 @@ export class PgWireClient {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     /** @type {net.Socket | tls.TLSSocket | null} */
     this.socket = null;
+    /** @type {net.Socket | tls.TLSSocket | null} */
+    this.connectingSocket = null;
     /** @type {Buffer} */
     this.buffer = Buffer.alloc(0);
     /** @type {Array<{ type: string, payload: Buffer }>} */
@@ -215,138 +222,330 @@ export class PgWireClient {
 
   async #connect() {
     if (this.socket && !this.socket.destroyed && !this.fatalError) return;
+    if (this.socket && !this.socket.destroyed) {
+      this.socket.destroy();
+    }
+    this.socket = null;
+    this.connectingSocket = null;
     this.buffer = Buffer.alloc(0);
     this.messages = [];
+    this.waiters = [];
     this.fatalError = null;
 
-    /** @type {net.Socket | tls.TLSSocket} */
-    let sock = await new Promise((resolve, reject) => {
-      const s = net.createConnection({ host: this.cfg.host, port: this.cfg.port });
-      const timer = setTimeout(() => {
-        s.destroy();
-        reject(new Error('PostgreSQL TCP connection timed out.'));
-      }, this.connectTimeoutMs);
-      s.once('connect', () => {
-        clearTimeout(timer);
-        resolve(s);
-      });
-      s.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
+    /** @type {Error | null} */
+    let timeoutErr = null;
+    const startupTimer = setTimeout(() => {
+      timeoutErr = new Error('PostgreSQL connection and startup timed out.');
+      this.fatalError = timeoutErr;
+      this.#notify();
+      if (this.connectingSocket && !this.connectingSocket.destroyed) {
+        this.connectingSocket.destroy(timeoutErr);
+      }
+    }, this.connectTimeoutMs);
 
-    if (this.cfg.sslMode !== 'disable') {
-      // Send PostgreSQL SSLRequest: Int32(8), Int32(80877103)
-      const sslReq = Buffer.alloc(8);
-      sslReq.writeInt32BE(8, 0);
-      sslReq.writeInt32BE(80877103, 4);
-      sock.write(sslReq);
-      const replyByte = await new Promise((resolve, reject) => {
-        sock.once('data', (chunk) => resolve(chunk[0]));
-        sock.once('error', reject);
-        sock.once('close', () => reject(new Error('PostgreSQL closed connection during SSL handshake.')));
+    /** @type {net.Socket | tls.TLSSocket | null} */
+    let sock = null;
+    try {
+      /** @type {net.Socket} */
+      const tcpSock = await new Promise((resolve, reject) => {
+        const s = net.createConnection({ host: this.cfg.host, port: this.cfg.port });
+        this.connectingSocket = s;
+        const cleanup = () => {
+          s.removeListener('connect', onConnect);
+          s.removeListener('error', onError);
+          s.removeListener('close', onClose);
+        };
+        const onConnect = () => {
+          cleanup();
+          resolve(s);
+        };
+        /** @param {Error} err */
+        const onError = (err) => {
+          cleanup();
+          reject(err);
+        };
+        const onClose = () => {
+          cleanup();
+          reject(timeoutErr ?? new Error('PostgreSQL closed connection during TCP connect.'));
+        };
+        s.once('connect', onConnect);
+        s.once('error', onError);
+        s.once('close', onClose);
       });
-      if (replyByte === 0x53) { // 'S'
-        const verifyCert = this.cfg.sslMode === 'verify-ca' || this.cfg.sslMode === 'verify-full';
-        sock = await new Promise((resolve, reject) => {
-          const tlsSock = tls.connect({
-            socket: sock,
-            servername: this.cfg.host,
-            rejectUnauthorized: verifyCert,
-          });
-          tlsSock.once('secureConnect', () => resolve(tlsSock));
-          tlsSock.once('error', reject);
+      sock = tcpSock;
+
+      if (this.fatalError) throw this.fatalError;
+
+      if (this.cfg.sslMode !== 'disable') {
+        const rawSock = tcpSock;
+        // Send PostgreSQL SSLRequest: Int32(8), Int32(80877103)
+        const sslReq = Buffer.alloc(8);
+        sslReq.writeInt32BE(8, 0);
+        sslReq.writeInt32BE(80877103, 4);
+        rawSock.write(sslReq);
+        const replyByte = await new Promise((resolve, reject) => {
+          const cleanup = () => {
+            rawSock.removeListener('data', onData);
+            rawSock.removeListener('error', onError);
+            rawSock.removeListener('close', onClose);
+          };
+          /** @param {Buffer} chunk */
+          const onData = (chunk) => {
+            cleanup();
+            resolve(chunk[0]);
+          };
+          /** @param {Error} err */
+          const onError = (err) => {
+            cleanup();
+            reject(err);
+          };
+          const onClose = () => {
+            cleanup();
+            reject(timeoutErr ?? new Error('PostgreSQL closed connection during SSL handshake.'));
+          };
+          rawSock.once('data', onData);
+          rawSock.once('error', onError);
+          rawSock.once('close', onClose);
         });
-      } else if (this.cfg.sslMode !== 'prefer') {
-        sock.destroy();
-        throw new Error('PostgreSQL server does not support SSL/TLS required by sslmode.');
+        if (this.fatalError) throw this.fatalError;
+        if (replyByte === 0x53) { // 'S'
+          const verifyCert = this.cfg.sslMode === 'verify-ca' || this.cfg.sslMode === 'verify-full';
+          /** @type {tls.ConnectionOptions} */
+          const tlsOpts = {
+            socket: rawSock,
+            rejectUnauthorized: verifyCert,
+          };
+          if (net.isIP(this.cfg.host) === 0) {
+            tlsOpts.servername = this.cfg.host;
+          }
+          if (this.cfg.sslMode === 'verify-ca') {
+            tlsOpts.checkServerIdentity = () => undefined;
+          }
+          sock = await new Promise((resolve, reject) => {
+            const tlsSock = tls.connect(tlsOpts);
+            this.connectingSocket = tlsSock;
+            const cleanup = () => {
+              tlsSock.removeListener('secureConnect', onSecure);
+              tlsSock.removeListener('error', onError);
+              tlsSock.removeListener('close', onClose);
+            };
+            const onSecure = () => {
+              cleanup();
+              resolve(tlsSock);
+            };
+            /** @param {Error} err */
+            const onError = (err) => {
+              cleanup();
+              reject(err);
+            };
+            const onClose = () => {
+              cleanup();
+              reject(timeoutErr ?? new Error('PostgreSQL closed connection during TLS handshake.'));
+            };
+            tlsSock.once('secureConnect', onSecure);
+            tlsSock.once('error', onError);
+            tlsSock.once('close', onClose);
+          });
+        } else if (this.cfg.sslMode !== 'prefer') {
+          throw new Error('PostgreSQL server does not support SSL/TLS required by sslmode.');
+        }
+      }
+
+      if (this.fatalError) throw this.fatalError;
+      const activeSock = /** @type {net.Socket | tls.TLSSocket} */ (sock);
+      activeSock.on('data', (chunk) => {
+        if (this.socket !== activeSock && this.connectingSocket !== activeSock) return;
+        this.#onData(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      activeSock.on('error', (err) => {
+        if (this.socket !== activeSock && this.connectingSocket !== activeSock) return;
+        this.fatalError = err;
+        this.#notify();
+      });
+      activeSock.on('close', () => {
+        if (this.socket !== activeSock && this.connectingSocket !== activeSock) return;
+        if (!this.fatalError) this.fatalError = new Error('PostgreSQL connection closed.');
+        this.#notify();
+      });
+
+      activeSock.write(buildStartupMessage({ user: this.cfg.user, database: this.cfg.database }));
+
+      /** @type {{ clientNonce: string, clientFirstBare: string, serverSignature: Buffer | null } | null} */
+      let scramState = null;
+      while (true) {
+        const msg = await this.#nextMessage();
+        if (msg.type === 'E') {
+          throw parseErrorFields(msg.payload);
+        }
+        if (msg.type === 'R') {
+          const authType = msg.payload.readInt32BE(0);
+          if (authType === 0) continue; // AuthenticationOk
+          if (authType === 3) { // Cleartext
+            activeSock.write(frameMessage('p', Buffer.concat([Buffer.from(this.cfg.password, 'utf8'), Buffer.from([0])])));
+          } else if (authType === 5) { // MD5
+            const salt = msg.payload.subarray(4, 8);
+            const inner = createHash('md5').update(this.cfg.password + this.cfg.user, 'utf8').digest('hex');
+            const outer = createHash('md5').update(Buffer.concat([Buffer.from(inner, 'utf8'), salt])).digest('hex');
+            activeSock.write(frameMessage('p', Buffer.concat([Buffer.from(`md5${outer}`, 'utf8'), Buffer.from([0])])));
+          } else if (authType === 10) { // SASL
+            const mechList = msg.payload.subarray(4).toString('utf8').split('\0').filter(Boolean);
+            if (!mechList.includes('SCRAM-SHA-256')) {
+              throw new Error(`Unsupported PostgreSQL SASL mechanism: ${mechList.join(', ')}`);
+            }
+            const clientNonce = randomBytes(18).toString('base64');
+            const clientFirstBare = `n=,r=${clientNonce}`;
+            const clientFirst = `n,,${clientFirstBare}`;
+            scramState = { clientNonce, clientFirstBare, serverSignature: null };
+            const mechBuf = Buffer.from('SCRAM-SHA-256\0', 'utf8');
+            const firstBuf = Buffer.from(clientFirst, 'utf8');
+            const lenBuf = Buffer.alloc(4);
+            lenBuf.writeInt32BE(firstBuf.length, 0);
+            activeSock.write(frameMessage('p', Buffer.concat([mechBuf, lenBuf, firstBuf])));
+          } else if (authType === 11 && scramState) { // SASLContinue
+            const serverFirst = msg.payload.subarray(4).toString('utf8');
+            /** @type {Record<string, string>} */
+            const parts = {};
+            for (const kv of serverFirst.split(',')) {
+              const eq = kv.indexOf('=');
+              if (eq > 0) parts[kv.slice(0, eq)] = kv.slice(eq + 1);
+            }
+            const serverNonce = parts.r ?? '';
+            if (!serverNonce.startsWith(scramState.clientNonce)) {
+              throw new Error('Invalid PostgreSQL SCRAM server nonce.');
+            }
+            if (!parts.s) {
+              throw new Error('Invalid PostgreSQL SCRAM server salt.');
+            }
+            const salt = Buffer.from(parts.s, 'base64');
+            const iterations = Number(parts.i);
+            if (!Number.isSafeInteger(iterations) || iterations < 4096 || iterations > 1_000_000) {
+              throw new Error('Invalid PostgreSQL SCRAM iteration count.');
+            }
+            const saltedPassword = pbkdf2Sync(this.cfg.password, salt, iterations, 32, 'sha256');
+            const clientKey = createHmac('sha256', saltedPassword).update('Client Key').digest();
+            const storedKey = createHash('sha256').update(clientKey).digest();
+            const clientFinalWithoutProof = `c=biws,r=${serverNonce}`;
+            const authMessage = `${scramState.clientFirstBare},${serverFirst},${clientFinalWithoutProof}`;
+            const clientSig = createHmac('sha256', storedKey).update(authMessage).digest();
+            const clientProof = xorBuffers(clientKey, clientSig).toString('base64');
+            const serverKey = createHmac('sha256', saltedPassword).update('Server Key').digest();
+            scramState.serverSignature = createHmac('sha256', serverKey).update(authMessage).digest();
+            const clientFinal = `${clientFinalWithoutProof},p=${clientProof}`;
+            activeSock.write(frameMessage('p', Buffer.from(clientFinal, 'utf8')));
+          } else if (authType === 12 && scramState?.serverSignature) { // SASLFinal
+            const serverFinal = msg.payload.subarray(4).toString('utf8');
+            const match = /^v=([^,]+)/.exec(serverFinal);
+            const received = match ? Buffer.from(match[1], 'base64') : Buffer.alloc(0);
+            if (received.length !== scramState.serverSignature.length || !timingSafeEqual(received, scramState.serverSignature)) {
+              throw new Error('PostgreSQL SCRAM-SHA-256 server signature mismatch.');
+            }
+          } else {
+            throw new Error(`Unsupported PostgreSQL auth method: ${authType}`);
+          }
+        } else if (msg.type === 'Z') { // ReadyForQuery
+          break;
+        }
+      }
+      this.socket = activeSock;
+      this.connectingSocket = null;
+    } catch (err) {
+      const finalErr = timeoutErr ?? (err instanceof Error ? err : new Error(String(err)));
+      if (sock && !sock.destroyed) sock.destroy();
+      const pendingSock = /** @type {net.Socket | tls.TLSSocket | null} */ (this.connectingSocket);
+      if (pendingSock && !pendingSock.destroyed) pendingSock.destroy();
+      this.connectingSocket = null;
+      this.socket = null;
+      this.fatalError = finalErr;
+      this.#notify();
+      throw finalErr;
+    } finally {
+      clearTimeout(startupTimer);
+    }
+  }
+
+  /**
+   * Internal unqueued parameterized SQL execution (caller must hold `this.queue`).
+   * @param {string} sql
+   * @param {unknown[]} [params]
+   * @returns {Promise<PgQueryResult>}
+   */
+  async #runQuery(sql, params = []) {
+    await this.#connect();
+    const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
+
+    // Parse message: empty statement name + SQL + 0 param types
+    const parsePayload = Buffer.concat([Buffer.from([0]), Buffer.from(sql, 'utf8'), Buffer.from([0, 0, 0])]);
+    // Bind message: empty portal, empty stmt, 0 format codes, N params, 0 result format codes
+    /** @type {Uint8Array[]} */
+    const bindChunks = [Buffer.from([0, 0, 0, 0])];
+    const countBuf = Buffer.alloc(2);
+    countBuf.writeInt16BE(params.length, 0);
+    bindChunks.push(countBuf);
+    for (const p of params) {
+      const encoded = encodeParam(p);
+      const lenBuf = Buffer.alloc(4);
+      if (encoded === null) {
+        lenBuf.writeInt32BE(-1, 0);
+        bindChunks.push(lenBuf);
+      } else {
+        lenBuf.writeInt32BE(encoded.length, 0);
+        bindChunks.push(lenBuf, encoded);
       }
     }
+    bindChunks.push(Buffer.from([0, 0])); // text result format
+    const describePayload = Buffer.from([0x50, 0x00]); // 'P' portal ''
+    const executePayload = Buffer.from([0x00, 0, 0, 0, 0]); // portal '', max rows 0 (all)
 
-    this.socket = sock;
-    sock.on('data', (chunk) => this.#onData(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-    sock.on('error', (err) => {
-      this.fatalError = err;
-      this.#notify();
-    });
-    sock.on('close', () => {
-      if (!this.fatalError) this.fatalError = new Error('PostgreSQL connection closed.');
-      this.#notify();
-    });
+    sock.write(Buffer.concat([
+      frameMessage('P', parsePayload),
+      frameMessage('B', Buffer.concat(bindChunks)),
+      frameMessage('D', describePayload),
+      frameMessage('E', executePayload),
+      frameMessage('S', Buffer.alloc(0)),
+    ]));
 
-    sock.write(buildStartupMessage({ user: this.cfg.user, database: this.cfg.database }));
+    /** @type {Array<{ name: string, typeOid: number }>} */
+    let cols = [];
+    /** @type {Record<string, any>[]} */
+    const rows = [];
+    let rowCount = 0;
+    /** @type {Error | null} */
+    let queryErr = null;
 
-    /** @type {{ clientNonce: string, clientFirstBare: string, serverSignature: Buffer | null } | null} */
-    let scramState = null;
     while (true) {
       const msg = await this.#nextMessage();
-      if (msg.type === 'E') {
-        throw parseErrorFields(msg.payload);
-      }
-      if (msg.type === 'R') {
-        const authType = msg.payload.readInt32BE(0);
-        if (authType === 0) continue; // AuthenticationOk
-        if (authType === 3) { // Cleartext
-          sock.write(frameMessage('p', Buffer.concat([Buffer.from(this.cfg.password, 'utf8'), Buffer.from([0])])));
-        } else if (authType === 5) { // MD5
-          const salt = msg.payload.subarray(4, 8);
-          const inner = createHash('md5').update(this.cfg.password + this.cfg.user, 'utf8').digest('hex');
-          const outer = createHash('md5').update(Buffer.concat([Buffer.from(inner, 'utf8'), salt])).digest('hex');
-          sock.write(frameMessage('p', Buffer.concat([Buffer.from(`md5${outer}`, 'utf8'), Buffer.from([0])])));
-        } else if (authType === 10) { // SASL
-          const mechList = msg.payload.subarray(4).toString('utf8').split('\0').filter(Boolean);
-          if (!mechList.includes('SCRAM-SHA-256')) {
-            throw new Error(`Unsupported PostgreSQL SASL mechanism: ${mechList.join(', ')}`);
-          }
-          const clientNonce = randomBytes(18).toString('base64');
-          const clientFirstBare = `n=,r=${clientNonce}`;
-          const clientFirst = `n,,${clientFirstBare}`;
-          scramState = { clientNonce, clientFirstBare, serverSignature: null };
-          const mechBuf = Buffer.from('SCRAM-SHA-256\0', 'utf8');
-          const firstBuf = Buffer.from(clientFirst, 'utf8');
-          const lenBuf = Buffer.alloc(4);
-          lenBuf.writeInt32BE(firstBuf.length, 0);
-          sock.write(frameMessage('p', Buffer.concat([mechBuf, lenBuf, firstBuf])));
-        } else if (authType === 11 && scramState) { // SASLContinue
-          const serverFirst = msg.payload.subarray(4).toString('utf8');
-          /** @type {Record<string, string>} */
-          const parts = {};
-          for (const kv of serverFirst.split(',')) {
-            const eq = kv.indexOf('=');
-            if (eq > 0) parts[kv.slice(0, eq)] = kv.slice(eq + 1);
-          }
-          const serverNonce = parts.r ?? '';
-          if (!serverNonce.startsWith(scramState.clientNonce)) {
-            throw new Error('Invalid PostgreSQL SCRAM server nonce.');
-          }
-          const salt = Buffer.from(parts.s ?? '', 'base64');
-          const iterations = Number(parts.i ?? 4096);
-          const saltedPassword = pbkdf2Sync(this.cfg.password, salt, iterations, 32, 'sha256');
-          const clientKey = createHmac('sha256', saltedPassword).update('Client Key').digest();
-          const storedKey = createHash('sha256').update(clientKey).digest();
-          const clientFinalWithoutProof = `c=biws,r=${serverNonce}`;
-          const authMessage = `${scramState.clientFirstBare},${serverFirst},${clientFinalWithoutProof}`;
-          const clientSig = createHmac('sha256', storedKey).update(authMessage).digest();
-          const clientProof = xorBuffers(clientKey, clientSig).toString('base64');
-          const serverKey = createHmac('sha256', saltedPassword).update('Server Key').digest();
-          scramState.serverSignature = createHmac('sha256', serverKey).update(authMessage).digest();
-          const clientFinal = `${clientFinalWithoutProof},p=${clientProof}`;
-          sock.write(frameMessage('p', Buffer.from(clientFinal, 'utf8')));
-        } else if (authType === 12 && scramState?.serverSignature) { // SASLFinal
-          const serverFinal = msg.payload.subarray(4).toString('utf8');
-          const match = /^v=([^,]+)/.exec(serverFinal);
-          const received = match ? Buffer.from(match[1], 'base64') : Buffer.alloc(0);
-          if (received.length !== scramState.serverSignature.length || !timingSafeEqual(received, scramState.serverSignature)) {
-            throw new Error('PostgreSQL SCRAM-SHA-256 server signature mismatch.');
-          }
-        } else {
-          throw new Error(`Unsupported PostgreSQL auth method: ${authType}`);
-        }
-      } else if (msg.type === 'Z') { // ReadyForQuery
+      if (msg.type === 'T') {
+        cols = parseRowDescription(msg.payload);
+      } else if (msg.type === 'D') {
+        rows.push(parseDataRow(msg.payload, cols));
+      } else if (msg.type === 'C') {
+        const tag = msg.payload.toString('utf8').replace(/\0$/, '');
+        const parts = tag.split(' ');
+        const lastNum = Number(parts[parts.length - 1]);
+        if (Number.isInteger(lastNum)) rowCount = lastNum;
+      } else if (msg.type === 'E') {
+        queryErr = parseErrorFields(msg.payload);
+      } else if (msg.type === 'Z') {
         break;
       }
     }
+    if (queryErr) throw queryErr;
+    return { rows, rowCount: rowCount || rows.length };
+  }
+
+  /** @param {string} sql */
+  async #runExec(sql) {
+    await this.#connect();
+    const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
+    sock.write(frameMessage('Q', Buffer.concat([Buffer.from(sql, 'utf8'), Buffer.from([0])])));
+    /** @type {Error | null} */
+    let queryErr = null;
+    while (true) {
+      const msg = await this.#nextMessage();
+      if (msg.type === 'E') queryErr = parseErrorFields(msg.payload);
+      if (msg.type === 'Z') break;
+    }
+    if (queryErr) throw queryErr;
   }
 
   /**
@@ -356,69 +555,7 @@ export class PgWireClient {
    * @returns {Promise<PgQueryResult>}
    */
   query(sql, params = []) {
-    const run = async () => {
-      await this.#connect();
-      const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
-
-      // Parse message: empty statement name + SQL + 0 param types
-      const parsePayload = Buffer.concat([Buffer.from([0]), Buffer.from(sql, 'utf8'), Buffer.from([0, 0, 0])]);
-      // Bind message: empty portal, empty stmt, 0 format codes, N params, 0 result format codes
-      /** @type {Uint8Array[]} */
-      const bindChunks = [Buffer.from([0, 0, 0, 0])];
-      const countBuf = Buffer.alloc(2);
-      countBuf.writeInt16BE(params.length, 0);
-      bindChunks.push(countBuf);
-      for (const p of params) {
-        const encoded = encodeParam(p);
-        const lenBuf = Buffer.alloc(4);
-        if (encoded === null) {
-          lenBuf.writeInt32BE(-1, 0);
-          bindChunks.push(lenBuf);
-        } else {
-          lenBuf.writeInt32BE(encoded.length, 0);
-          bindChunks.push(lenBuf, encoded);
-        }
-      }
-      bindChunks.push(Buffer.from([0, 0])); // text result format
-      const describePayload = Buffer.from([0x50, 0x00]); // 'P' portal ''
-      const executePayload = Buffer.from([0x00, 0, 0, 0, 0]); // portal '', max rows 0 (all)
-
-      sock.write(Buffer.concat([
-        frameMessage('P', parsePayload),
-        frameMessage('B', Buffer.concat(bindChunks)),
-        frameMessage('D', describePayload),
-        frameMessage('E', executePayload),
-        frameMessage('S', Buffer.alloc(0)),
-      ]));
-
-      /** @type {Array<{ name: string, typeOid: number }>} */
-      let cols = [];
-      /** @type {Record<string, any>[]} */
-      const rows = [];
-      let rowCount = 0;
-      /** @type {Error | null} */
-      let queryErr = null;
-
-      while (true) {
-        const msg = await this.#nextMessage();
-        if (msg.type === 'T') {
-          cols = parseRowDescription(msg.payload);
-        } else if (msg.type === 'D') {
-          rows.push(parseDataRow(msg.payload, cols));
-        } else if (msg.type === 'C') {
-          const tag = msg.payload.toString('utf8').replace(/\0$/, '');
-          const parts = tag.split(' ');
-          const lastNum = Number(parts[parts.length - 1]);
-          if (Number.isInteger(lastNum)) rowCount = lastNum;
-        } else if (msg.type === 'E') {
-          queryErr = parseErrorFields(msg.payload);
-        } else if (msg.type === 'Z') {
-          break;
-        }
-      }
-      if (queryErr) throw queryErr;
-      return { rows, rowCount: rowCount || rows.length };
-    };
+    const run = () => this.#runQuery(sql, params);
     const result = this.queue.then(run, run);
     this.queue = result.then(() => undefined, () => undefined);
     return result;
@@ -429,18 +566,38 @@ export class PgWireClient {
    * @param {string} sql
    */
   exec(sql) {
+    const run = () => this.#runExec(sql);
+    const result = this.queue.then(run, run);
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  /**
+   * Run a sequence of statements inside a single PostgreSQL transaction on this connection.
+   * @template T
+   * @param {(tx: PgQueryExecutor) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  transaction(fn) {
     const run = async () => {
-      await this.#connect();
-      const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
-      sock.write(frameMessage('Q', Buffer.concat([Buffer.from(sql, 'utf8'), Buffer.from([0])])));
-      /** @type {Error | null} */
-      let queryErr = null;
-      while (true) {
-        const msg = await this.#nextMessage();
-        if (msg.type === 'E') queryErr = parseErrorFields(msg.payload);
-        if (msg.type === 'Z') break;
+      await this.#runQuery('BEGIN');
+      /** @type {PgQueryExecutor} */
+      const tx = {
+        query: (sql, params = []) => this.#runQuery(sql, params),
+        exec: (sql) => this.#runExec(sql),
+      };
+      try {
+        const out = await fn(tx);
+        await this.#runQuery('COMMIT');
+        return out;
+      } catch (err) {
+        try {
+          await this.#runQuery('ROLLBACK');
+        } catch {
+          // Ignore rollback error on broken socket.
+        }
+        throw err;
       }
-      if (queryErr) throw queryErr;
     };
     const result = this.queue.then(run, run);
     this.queue = result.then(() => undefined, () => undefined);
@@ -448,6 +605,13 @@ export class PgWireClient {
   }
 
   async close() {
+    const closeErr = new Error('PostgreSQL connection closed.');
+    if (!this.fatalError) this.fatalError = closeErr;
+    this.#notify();
+    if (this.connectingSocket && !this.connectingSocket.destroyed) {
+      this.connectingSocket.destroy(closeErr);
+    }
+    this.connectingSocket = null;
     if (this.socket && !this.socket.destroyed) {
       try {
         this.socket.write(frameMessage('X', Buffer.alloc(0)));
@@ -484,7 +648,9 @@ export function createPgExecutor(databaseUrl, options = {}) {
         if (typeof PoolCtor === 'function') {
           const ssl = parsed.sslMode === 'disable'
             ? false
-            : { rejectUnauthorized: parsed.sslMode === 'verify-ca' || parsed.sslMode === 'verify-full' };
+            : parsed.sslMode === 'verify-ca'
+              ? { rejectUnauthorized: true, checkServerIdentity: () => undefined }
+              : { rejectUnauthorized: parsed.sslMode === 'verify-full' };
           const pool = new PoolCtor({ connectionString: databaseUrl, ssl });
           return {
             /** @param {string} sql @param {unknown[]} [params] */
@@ -495,6 +661,35 @@ export function createPgExecutor(databaseUrl, options = {}) {
             /** @param {string} sql */
             async exec(sql) {
               await pool.query(sql);
+            },
+            /** @template T @param {(tx: PgQueryExecutor) => Promise<T>} fn */
+            async transaction(fn) {
+              const client = await pool.connect();
+              try {
+                await client.query('BEGIN');
+                /** @type {PgQueryExecutor} */
+                const tx = {
+                  async query(sql, params = []) {
+                    const res = await client.query(sql, params);
+                    return { rows: res.rows ?? [], rowCount: res.rowCount ?? (res.rows?.length ?? 0) };
+                  },
+                  async exec(sql) {
+                    await client.query(sql);
+                  },
+                };
+                const out = await fn(tx);
+                await client.query('COMMIT');
+                return out;
+              } catch (err) {
+                try {
+                  await client.query('ROLLBACK');
+                } catch {
+                  // Ignore rollback failure on dropped connection.
+                }
+                throw err;
+              } finally {
+                client.release();
+              }
             },
             async close() {
               await pool.end();
@@ -518,6 +713,12 @@ export function createPgExecutor(databaseUrl, options = {}) {
       const inner = await resolveInner();
       if (inner.exec) return inner.exec(sql);
       await inner.query(sql);
+    },
+    /** @template T @param {(tx: PgQueryExecutor) => Promise<T>} fn */
+    async transaction(fn) {
+      const inner = await resolveInner();
+      if (inner.transaction) return inner.transaction(fn);
+      return fn(inner);
     },
     async close() {
       if (!innerPromise) return;

@@ -9,6 +9,8 @@ import { resolve, sep } from 'node:path';
  * @typedef {'memory' | 'resend' | 'postmark' | 'webhook'} EmailProviderKind
  * @typedef {'local' | 's3'} PrivateArtifactsStorage
  *
+ * @typedef {'bundle' | 'objects' | 'auto'} PrivateArtifactsS3Layout
+ *
  * @typedef {object} PrivateArtifactsS3Config
  * @property {string} endpoint
  * @property {string} bucket
@@ -18,6 +20,7 @@ import { resolve, sep } from 'node:path';
  * @property {string} secretAccessKey
  * @property {boolean} forcePathStyle
  * @property {string} manifestPublicKeyPem
+ * @property {PrivateArtifactsS3Layout} layout
  *
  * @typedef {object} WebConfig
  * @property {number} port
@@ -105,7 +108,7 @@ export function loadConfig(env = process.env) {
   }
   const host = (env.HOST ?? '127.0.0.1').trim() || '127.0.0.1';
   const rawUrl = (env.FRAMINO_PUBLIC_URL ?? `http://${host}:${port || 4173}`).trim().replace(/\/+$/, '');
-  validateHttpUrl(rawUrl, 'FRAMINO_PUBLIC_URL');
+  const parsedPublicUrl = validateHttpUrl(rawUrl, 'FRAMINO_PUBLIC_URL');
 
   // Persistence store selection: local JSON default, PostgreSQL when DATABASE_URL is configured.
   const databaseUrl = (env.FRAMINO_DATABASE_URL ?? env.DATABASE_URL ?? '').trim();
@@ -184,8 +187,8 @@ export function loadConfig(env = process.env) {
   const emailProvider = rawEmailProvider === 'auto'
     ? (resendApiKey ? 'resend' : postmarkServerToken ? 'postmark' : emailWebhookUrl ? 'webhook' : 'memory')
     : /** @type {EmailProviderKind} */ (rawEmailProvider);
-  if (emailWebhookUrl) validateHttpUrl(emailWebhookUrl, 'FRAMINO_EMAIL_WEBHOOK_URL');
-  if (emailApiUrl) validateHttpUrl(emailApiUrl, 'FRAMINO_EMAIL_API_URL');
+  const parsedEmailWebhookUrl = emailWebhookUrl ? validateHttpUrl(emailWebhookUrl, 'FRAMINO_EMAIL_WEBHOOK_URL') : null;
+  const parsedEmailApiUrl = emailApiUrl ? validateHttpUrl(emailApiUrl, 'FRAMINO_EMAIL_API_URL') : null;
 
   // Unified private release artifact storage: local directory vs remote S3 / Cloudflare R2 / MinIO.
   const rawPrivateDir = (env.FRAMINO_PRIVATE_ARTIFACTS_DIR ?? '').trim();
@@ -230,6 +233,12 @@ export function loadConfig(env = process.env) {
       throw new Error('S3/R2 private artifact storage requires FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID and FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY.');
     }
     const forcePathStyle = (env.FRAMINO_PRIVATE_ARTIFACTS_FORCE_PATH_STYLE ?? 'true').trim().toLowerCase() !== 'false';
+    const rawLayout = (env.FRAMINO_PRIVATE_ARTIFACTS_LAYOUT ?? 'bundle').trim().toLowerCase();
+    if (rawLayout !== 'bundle' && rawLayout !== 'objects' && rawLayout !== 'auto') {
+      throw new TypeError(`Unsupported FRAMINO_PRIVATE_ARTIFACTS_LAYOUT: ${rawLayout}`);
+    }
+    /** @type {PrivateArtifactsS3Layout} */
+    const layout = rawLayout;
     let manifestPublicKeyPem = decodePemB64(env.FRAMINO_PRIVATE_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64);
     if (manifestPublicKeyPem) {
       const pubObj = createPublicKey(manifestPublicKeyPem);
@@ -247,6 +256,7 @@ export function loadConfig(env = process.env) {
       secretAccessKey,
       forcePathStyle,
       manifestPublicKeyPem,
+      layout,
     });
   }
 
@@ -291,6 +301,15 @@ export function loadConfig(env = process.env) {
     }
     if (emailProvider === 'webhook' && !emailWebhookUrl) {
       throw new Error('Live webhook email delivery requires FRAMINO_EMAIL_WEBHOOK_URL.');
+    }
+    if (parsedPublicUrl.protocol !== 'https:') {
+      throw new Error('Live mode requires an https:// FRAMINO_PUBLIC_URL.');
+    }
+    if (parsedEmailWebhookUrl && parsedEmailWebhookUrl.protocol !== 'https:') {
+      throw new Error('Live mode requires an https:// FRAMINO_EMAIL_WEBHOOK_URL.');
+    }
+    if (parsedEmailApiUrl && parsedEmailApiUrl.protocol !== 'https:') {
+      throw new Error('Live mode requires an https:// FRAMINO_EMAIL_API_URL.');
     }
   }
 

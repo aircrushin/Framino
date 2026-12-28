@@ -17,277 +17,370 @@ import { parsePostgresUrl, PgWireClient } from '../src/commerce/pg-wire.mjs';
 import { createEmailSender, MemoryEmailSender } from '../src/commerce/email-adapter.mjs';
 import { createArtifactStorage, presignAwsV4GetUrl, signAwsV4Headers } from '../src/commerce/artifact-storage.mjs';
 import { createSignedDownloadGrant, fulfillSignedDownload } from '../src/commerce/distribution.mjs';
+import { handlePaymentWebhook, startCheckout, verifyOfflineLicense } from '../src/commerce/entitlements.mjs';
+import { createEmailChallenge, verifyEmailChallenge } from '../src/commerce/auth.mjs';
 import { signStripeWebhook } from '../src/commerce/payment-adapter.mjs';
 
-/**
- * Faithful in-memory SQL-aware mock PostgreSQL executor matching every query in PostgresCommerceStore.
- * Lets the exact same CommerceStoreAdapter contract suite run against PostgresCommerceStore without external Postgres.
- */
-function createInMemoryPgExecutor() {
-  /** @type {Set<string>} */
-  const migrations = new Set();
-  /** @type {Map<string, Record<string, any>>} */
-  const orders = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const webhookEvents = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const pendingReversals = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const entitlements = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const licenses = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const sessions = new Map();
-  /** @type {Map<string, Record<string, any>>} */
-  const challenges = new Map();
-  /** @type {Array<Record<string, any>>} */
-  const auditLog = [];
-  let ddlExecuted = '';
+/** Format an ISO timestamp the way PostgreSQL TIMESTAMPTZ wire text sends it (e.g. `2026-12-27 12:00:00.123+00`). */
+function toPgWireTimestamp(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const ms = Date.parse(String(value));
+  if (!Number.isFinite(ms)) return String(value);
+  const iso = new Date(ms).toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+  return iso.replace('T', ' ').replace(/\.000Z$/, '+00').replace(/0Z$/, '+00').replace(/Z$/, '+00');
+}
 
-  /** @type {import('../src/commerce/pg-wire.mjs').PgQueryExecutor & { ddlExecuted: () => string, migrations: Set<string>, auditLog: Array<Record<string, any>> }} */
-  const executor = {
-    ddlExecuted: () => ddlExecuted,
-    migrations,
-    auditLog,
-    async exec(sql) {
-      ddlExecuted += sql;
-    },
-    async query(rawSql, params = []) {
-      const sql = rawSql.replace(/\s+/g, ' ').trim();
-      if (sql === 'SELECT 1 AS ok') return { rows: [{ ok: 1 }], rowCount: 1 };
-      if (sql.startsWith('INSERT INTO framino_schema_migrations')) {
-        migrations.add(String(params[0]));
-        return { rows: [], rowCount: 1 };
+/**
+ * Faithful in-memory SQL-aware mock PostgreSQL executor matching every query in PostgresCommerceStore,
+ * including real snapshot-rollback transactions, FOR UPDATE row locks, unique constraints, and optional
+ * PostgreSQL TIMESTAMPTZ wire formatting.
+ * @param {{ simulatePgTimestamptz?: boolean, failOnSql?: (sql: string) => boolean }} [opts]
+ */
+function createInMemoryPgExecutor(opts = {}) {
+  const fmtTs = (/** @type {unknown} */ v) => (opts.simulatePgTimestamptz ? toPgWireTimestamp(v) : v);
+  /** @type {Set<string>} */
+  let migrations = new Set();
+  /** @type {Map<string, Record<string, any>>} */
+  let orders = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let webhookEvents = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let pendingReversals = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let entitlements = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let licenses = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let sessions = new Map();
+  /** @type {Map<string, Record<string, any>>} */
+  let challenges = new Map();
+  /** @type {Array<Record<string, any>>} */
+  let auditLog = [];
+  let ddlExecuted = '';
+  /** @type {Promise<void>} */
+  let txQueue = Promise.resolve();
+
+  /** @param {string} rawSql @param {unknown[]} [params] */
+  async function runQuery(rawSql, params = []) {
+    const sql = rawSql.replace(/\s+/g, ' ').trim();
+    if (opts.failOnSql?.(sql)) {
+      throw new Error(`Simulated SQL failure on: ${sql}`);
+    }
+    if (sql === 'SELECT 1 AS ok') return { rows: [{ ok: 1 }], rowCount: 1 };
+    if (sql.startsWith('SELECT pg_advisory_xact_lock')) return { rows: [{ pg_advisory_xact_lock: '' }], rowCount: 1 };
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
+    if (sql.startsWith('INSERT INTO framino_schema_migrations')) {
+      migrations.add(String(params[0]));
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('INSERT INTO framino_audit_log')) {
+      auditLog.push({ at: params[0], type: params[1], detail: JSON.parse(String(params[2])) });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE idempotency_key = $1')) {
+      const found = [...orders.values()].find((r) => r.idempotency_key === params[0]);
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_session_id = $1')) {
+      const found = [...orders.values()].find((r) => r.provider_session_id === params[0]);
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_payment_id = $1')) {
+      const found = [...orders.values()].find((r) => r.provider_payment_id === params[0]);
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_charge_id = $1')) {
+      const found = [...orders.values()].find((r) => r.provider_charge_id === params[0]);
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE id = $1')) {
+      const found = orders.get(String(params[0]));
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_orders WHERE buyer_email = $1')) {
+      const rows = [...orders.values()]
+        .filter((r) => r.buyer_email === params[0])
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+    if (sql.startsWith('INSERT INTO framino_orders')) {
+      const onConflictIdem = sql.includes('ON CONFLICT (idempotency_key) DO NOTHING');
+      if (onConflictIdem) {
+        for (const o of orders.values()) {
+          if (o.idempotency_key === params[1]) return { rows: [], rowCount: 0 };
+        }
       }
-      if (sql.startsWith('INSERT INTO framino_audit_log')) {
-        auditLog.push({ at: params[0], type: params[1], detail: JSON.parse(String(params[2])) });
-        return { rows: [], rowCount: 1 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE idempotency_key = $1')) {
-        const found = [...orders.values()].find((r) => r.idempotency_key === params[0]);
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_session_id = $1')) {
-        const found = [...orders.values()].find((r) => r.provider_session_id === params[0]);
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_payment_id = $1')) {
-        const found = [...orders.values()].find((r) => r.provider_payment_id === params[0]);
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE provider_charge_id = $1')) {
-        const found = [...orders.values()].find((r) => r.provider_charge_id === params[0]);
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE id = $1')) {
-        const found = orders.get(String(params[0]));
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_orders WHERE buyer_email = $1')) {
-        const rows = [...orders.values()]
-          .filter((r) => r.buyer_email === params[0])
-          .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-          .map((r) => ({ ...r }));
-        return { rows, rowCount: rows.length };
-      }
-      if (sql.startsWith('INSERT INTO framino_orders')) {
-        const existing = orders.get(String(params[0]));
-        if (!existing) {
-          for (const o of orders.values()) {
-            if (o.idempotency_key === params[1]) throw new Error('duplicate key value violates unique constraint "framino_orders_idempotency_key_key"');
+      const existing = orders.get(String(params[0]));
+      if (!existing) {
+        for (const o of orders.values()) {
+          if (o.idempotency_key === params[1]) {
+            const err = new Error('duplicate key value violates unique constraint "framino_orders_idempotency_key_key"');
+            /** @type {any} */ (err).code = '23505';
+            throw err;
           }
         }
-        const row = {
-          id: params[0],
-          idempotency_key: params[1],
-          provider: params[2],
-          provider_session_id: params[3],
-          provider_payment_id: params[4],
-          provider_charge_id: params[5],
-          checkout_url: params[6],
-          sku: params[7],
-          product_version: params[8],
-          amount_cents: params[9],
-          currency: params[10],
-          buyer_email: params[11],
-          mode: params[12],
-          status: params[13],
-          created_at: params[14],
-          updated_at: params[15],
-          paid_at: params[16],
-        };
-        orders.set(String(row.id), row);
-        return { rows: [{ ...row }], rowCount: 1 };
       }
-      if (sql.startsWith('SELECT * FROM framino_webhook_events WHERE event_key = $1')) {
-        const found = webhookEvents.get(String(params[0]));
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+      let nextStatus = params[13];
+      if (existing && (existing.status === 'refunded' || existing.status === 'disputed') && nextStatus !== 'refunded' && nextStatus !== 'disputed') {
+        nextStatus = existing.status;
       }
-      if (sql.startsWith('INSERT INTO framino_webhook_events')) {
-        const key = String(params[0]);
-        if (!webhookEvents.has(key)) {
-          webhookEvents.set(key, {
-            event_key: key,
-            provider: params[1],
-            event_id: params[2],
-            event_type: params[3],
-            order_id: params[4],
-            processed_at: params[5],
-          });
-        }
-        return { rows: [], rowCount: 1 };
-      }
-      if (sql.startsWith('INSERT INTO framino_pending_reversals')) {
-        const key = String(params[0]);
-        const prev = pendingReversals.get(key);
-        pendingReversals.set(key, {
-          reversal_key: key,
+      const row = {
+        id: params[0],
+        idempotency_key: params[1],
+        provider: params[2],
+        provider_session_id: params[3],
+        provider_payment_id: params[4],
+        provider_charge_id: params[5],
+        checkout_url: params[6],
+        sku: params[7],
+        product_version: params[8],
+        amount_cents: params[9],
+        currency: params[10],
+        buyer_email: params[11],
+        mode: params[12],
+        status: nextStatus,
+        created_at: fmtTs(params[14]),
+        updated_at: fmtTs(params[15]),
+        paid_at: fmtTs(params[16]),
+      };
+      orders.set(String(row.id), row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_webhook_events WHERE event_key = $1')) {
+      const found = webhookEvents.get(String(params[0]));
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('INSERT INTO framino_webhook_events')) {
+      const key = String(params[0]);
+      if (!webhookEvents.has(key)) {
+        webhookEvents.set(key, {
+          event_key: key,
           provider: params[1],
           event_id: params[2],
-          action: params[3],
+          event_type: params[3],
           order_id: params[4],
-          provider_payment_id: params[5] ?? prev?.provider_payment_id ?? null,
-          provider_charge_id: params[6] ?? prev?.provider_charge_id ?? null,
-          mode: params[7],
-          recorded_at: prev?.recorded_at ?? params[8],
+          processed_at: fmtTs(params[5]),
         });
-        return { rows: [], rowCount: 1 };
       }
-      if (sql.startsWith('DELETE FROM framino_pending_reversals')) {
-        const [provider, mode, orderId, payId, chargeId] = params;
-        const matches = [...pendingReversals.values()].filter((r) => {
-          if (r.provider !== provider || r.mode !== mode) return false;
-          if (orderId && r.order_id === orderId) return true;
-          if (payId && r.provider_payment_id === payId) return true;
-          if (chargeId && r.provider_charge_id === chargeId) return true;
-          return false;
-        });
-        for (const m of matches) pendingReversals.delete(m.reversal_key);
-        return { rows: matches.map((m) => ({ ...m })), rowCount: matches.length };
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('INSERT INTO framino_pending_reversals')) {
+      const key = String(params[0]);
+      const prev = pendingReversals.get(key);
+      pendingReversals.set(key, {
+        reversal_key: key,
+        provider: params[1],
+        event_id: params[2],
+        action: params[3],
+        order_id: params[4],
+        provider_payment_id: params[5] ?? prev?.provider_payment_id ?? null,
+        provider_charge_id: params[6] ?? prev?.provider_charge_id ?? null,
+        mode: params[7],
+        recorded_at: prev?.recorded_at ?? fmtTs(params[8]),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('DELETE FROM framino_pending_reversals')) {
+      const [provider, mode, orderId, payId, chargeId] = params;
+      const matches = [...pendingReversals.values()].filter((r) => {
+        if (r.provider !== provider || r.mode !== mode) return false;
+        if (orderId && r.order_id === orderId) return true;
+        if (payId && r.provider_payment_id === payId) return true;
+        if (chargeId && r.provider_charge_id === chargeId) return true;
+        return false;
+      });
+      for (const m of matches) pendingReversals.delete(m.reversal_key);
+      return { rows: matches.map((m) => ({ ...m })), rowCount: matches.length };
+    }
+    if (sql.startsWith('SELECT * FROM framino_entitlements WHERE order_id = $1')) {
+      const found = [...entitlements.values()].find((r) => r.order_id === params[0]);
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_entitlements WHERE buyer_email = $1')) {
+      const rows = [...entitlements.values()]
+        .filter((r) => r.buyer_email === params[0])
+        .sort((a, b) => String(b.granted_at).localeCompare(String(a.granted_at)))
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+    if (sql.startsWith('INSERT INTO framino_entitlements')) {
+      const existingByOrder = [...entitlements.values()].find((r) => r.order_id === params[7]);
+      if (existingByOrder && sql.includes('ON CONFLICT (order_id)')) {
+        const updated = {
+          ...existingByOrder,
+          entitled_versions: JSON.parse(String(params[4])),
+          status: existingByOrder.status === 'revoked' ? 'revoked' : params[6],
+          revoked_at: existingByOrder.revoked_at ?? fmtTs(params[10]),
+          revoke_reason: existingByOrder.revoke_reason ?? params[11],
+        };
+        entitlements.set(String(updated.id), updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
       }
-      if (sql.startsWith('SELECT * FROM framino_entitlements WHERE order_id = $1')) {
-        const found = [...entitlements.values()].find((r) => r.order_id === params[0]);
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_entitlements WHERE buyer_email = $1')) {
-        const rows = [...entitlements.values()]
-          .filter((r) => r.buyer_email === params[0])
-          .sort((a, b) => String(b.granted_at).localeCompare(String(a.granted_at)))
-          .map((r) => ({ ...r }));
-        return { rows, rowCount: rows.length };
-      }
-      if (sql.startsWith('INSERT INTO framino_entitlements')) {
-        const row = {
-          id: params[0],
-          buyer_email: params[1],
+      const row = {
+        id: params[0],
+        buyer_email: params[1],
+        sku: params[2],
+        purchased_version: params[3],
+        entitled_versions: JSON.parse(String(params[4])),
+        offline_perpetual: params[5],
+        status: params[6],
+        order_id: params[7],
+        license_id: params[8],
+        granted_at: fmtTs(params[9]),
+        revoked_at: fmtTs(params[10]),
+        revoke_reason: params[11],
+      };
+      entitlements.set(String(row.id), row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_licenses WHERE license_id = $1')) {
+      const found = licenses.get(String(params[0]));
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('INSERT INTO framino_licenses')) {
+      const key = String(params[0]);
+      if (!licenses.has(key)) {
+        licenses.set(key, {
+          license_id: key,
+          schema_version: params[1],
           sku: params[2],
           purchased_version: params[3],
           entitled_versions: JSON.parse(String(params[4])),
-          offline_perpetual: params[5],
-          status: params[6],
-          order_id: params[7],
-          license_id: params[8],
-          granted_at: params[9],
-          revoked_at: params[10],
-          revoke_reason: params[11],
-        };
-        entitlements.set(String(row.id), row);
-        return { rows: [{ ...row }], rowCount: 1 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_licenses WHERE license_id = $1')) {
-        const found = licenses.get(String(params[0]));
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('INSERT INTO framino_licenses')) {
-        const key = String(params[0]);
-        if (!licenses.has(key)) {
-          licenses.set(key, {
-            license_id: key,
-            schema_version: params[1],
-            sku: params[2],
-            purchased_version: params[3],
-            entitled_versions: JSON.parse(String(params[4])),
-            holder_email: params[5],
-            order_id: params[6],
-            mode: params[7],
-            issued_at: params[8],
-            offline_rights: params[9],
-            key_fingerprint: params[10],
-            algorithm: params[11],
-            signature: params[12],
-          });
-        }
-        const row = licenses.get(key);
-        return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
-      }
-      if (sql.startsWith('INSERT INTO framino_sessions')) {
-        sessions.set(String(params[0]), {
-          token_hash: params[0],
-          email: params[1],
-          created_at: params[2],
-          expires_at: params[3],
+          holder_email: params[5],
+          order_id: params[6],
+          mode: params[7],
+          issued_at: fmtTs(params[8]),
+          offline_rights: params[9],
+          key_fingerprint: params[10],
+          algorithm: params[11],
+          signature: params[12],
         });
-        return { rows: [], rowCount: 1 };
       }
-      if (sql.startsWith('SELECT * FROM framino_sessions WHERE token_hash = $1')) {
-        const found = sessions.get(String(params[0]));
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+      const row = licenses.get(key);
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+    if (sql.startsWith('INSERT INTO framino_sessions')) {
+      sessions.set(String(params[0]), {
+        token_hash: params[0],
+        email: params[1],
+        created_at: fmtTs(params[2]),
+        expires_at: fmtTs(params[3]),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_sessions WHERE token_hash = $1')) {
+      const found = sessions.get(String(params[0]));
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('DELETE FROM framino_sessions WHERE token_hash = $1')) {
+      sessions.delete(String(params[0]));
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('DELETE FROM framino_auth_challenges WHERE expires_at <= $1')) {
+      const cutoff = Date.parse(String(params[0]));
+      for (const [id, ch] of challenges.entries()) {
+        if (Date.parse(String(ch.expires_at)) <= cutoff) challenges.delete(id);
       }
-      if (sql.startsWith('DELETE FROM framino_sessions WHERE token_hash = $1')) {
-        sessions.delete(String(params[0]));
-        return { rows: [], rowCount: 1 };
-      }
-      if (sql.startsWith('DELETE FROM framino_auth_challenges WHERE expires_at <= $1')) {
-        const cutoff = Date.parse(String(params[0]));
-        for (const [id, ch] of challenges.entries()) {
-          if (Date.parse(String(ch.expires_at)) <= cutoff) challenges.delete(id);
-        }
+      return { rows: [], rowCount: 0 };
+    }
+    if (sql === 'SELECT COUNT(*)::int AS total FROM framino_auth_challenges') {
+      return { rows: [{ total: challenges.size }], rowCount: 1 };
+    }
+    if (sql.startsWith('INSERT INTO framino_auth_challenges')) {
+      challenges.set(String(params[0]), {
+        id: params[0],
+        email: params[1],
+        code_hash: params[2],
+        created_at: fmtTs(params[3]),
+        expires_at: fmtTs(params[4]),
+        used: Boolean(params[5]),
+        attempts: Number(params[6]),
+        client_ip: String(params[7] ?? ''),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM framino_auth_challenges WHERE id = $1')) {
+      const found = challenges.get(String(params[0]));
+      return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('UPDATE framino_auth_challenges SET used = TRUE WHERE id = $1 AND used = FALSE')) {
+      const found = challenges.get(String(params[0]));
+      const nowMs = Date.parse(String(params[1]));
+      const limit = Number(params[2]);
+      if (!found || found.used || Date.parse(String(found.expires_at)) <= nowMs || Number(found.attempts) >= limit) {
         return { rows: [], rowCount: 0 };
       }
-      if (sql === 'SELECT COUNT(*)::int AS total FROM framino_auth_challenges') {
-        return { rows: [{ total: challenges.size }], rowCount: 1 };
-      }
-      if (sql.startsWith('INSERT INTO framino_auth_challenges')) {
-        challenges.set(String(params[0]), {
-          id: params[0],
-          email: params[1],
-          code_hash: params[2],
-          created_at: params[3],
-          expires_at: params[4],
-          used: Boolean(params[5]),
-          attempts: Number(params[6]),
-          client_ip: String(params[7] ?? ''),
-        });
-        return { rows: [], rowCount: 1 };
-      }
-      if (sql.startsWith('SELECT * FROM framino_auth_challenges WHERE id = $1')) {
-        const found = challenges.get(String(params[0]));
-        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('UPDATE framino_auth_challenges SET used = TRUE WHERE id = $1')) {
-        const found = challenges.get(String(params[0]));
-        if (found) found.used = true;
-        return { rows: [], rowCount: found ? 1 : 0 };
-      }
-      if (sql.startsWith('UPDATE framino_auth_challenges SET attempts = attempts + 1')) {
-        const found = challenges.get(String(params[0]));
-        const limit = Number(params[1]);
-        if (!found || found.used) return { rows: [], rowCount: 0 };
-        found.attempts += 1;
-        if (found.attempts >= limit) found.used = true;
-        return { rows: [{ attempts: found.attempts, used: found.used }], rowCount: 1 };
-      }
-      if (sql.startsWith('SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE email = $1')) {
-        const cutoff = Date.parse(String(params[1]));
-        const total = [...challenges.values()].filter((c) => c.email === params[0] && Date.parse(String(c.created_at)) >= cutoff).length;
-        return { rows: [{ total }], rowCount: 1 };
-      }
-      if (sql.startsWith('SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE client_ip = $1')) {
-        const cutoff = Date.parse(String(params[1]));
-        const total = [...challenges.values()].filter((c) => c.client_ip === params[0] && Date.parse(String(c.created_at)) >= cutoff).length;
-        return { rows: [{ total }], rowCount: 1 };
-      }
-      throw new Error(`Unhandled SQL in mock PG executor: ${sql}`);
+      found.used = true;
+      return { rows: [{ id: found.id }], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE framino_auth_challenges SET used = TRUE WHERE id = $1')) {
+      const found = challenges.get(String(params[0]));
+      if (found) found.used = true;
+      return { rows: [], rowCount: found ? 1 : 0 };
+    }
+    if (sql.startsWith('UPDATE framino_auth_challenges SET attempts = attempts + 1')) {
+      const found = challenges.get(String(params[0]));
+      const limit = Number(params[1]);
+      if (!found || found.used) return { rows: [], rowCount: 0 };
+      found.attempts += 1;
+      if (found.attempts >= limit) found.used = true;
+      return { rows: [{ attempts: found.attempts, used: found.used }], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE email = $1')) {
+      const cutoff = Date.parse(String(params[1]));
+      const total = [...challenges.values()].filter((c) => c.email === params[0] && Date.parse(String(c.created_at)) >= cutoff).length;
+      return { rows: [{ total }], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT COUNT(*)::int AS total FROM framino_auth_challenges WHERE client_ip = $1')) {
+      const cutoff = Date.parse(String(params[1]));
+      const total = [...challenges.values()].filter((c) => c.client_ip === params[0] && Date.parse(String(c.created_at)) >= cutoff).length;
+      return { rows: [{ total }], rowCount: 1 };
+    }
+    throw new Error(`Unhandled SQL in mock PG executor: ${sql}`);
+  }
+
+  /** @type {import('../src/commerce/pg-wire.mjs').PgQueryExecutor & { ddlExecuted: () => string, migrations: Set<string>, auditLog: Array<Record<string, any>>, pendingReversals: () => Map<string, Record<string, any>> }} */
+  const executor = {
+    ddlExecuted: () => ddlExecuted,
+    get migrations() { return migrations; },
+    get auditLog() { return auditLog; },
+    pendingReversals: () => pendingReversals,
+    async exec(sql) {
+      ddlExecuted += sql;
+    },
+    query: runQuery,
+    transaction(fn) {
+      const run = async () => {
+        const snap = {
+          migrations: new Set(migrations),
+          orders: structuredClone(orders),
+          webhookEvents: structuredClone(webhookEvents),
+          pendingReversals: structuredClone(pendingReversals),
+          entitlements: structuredClone(entitlements),
+          licenses: structuredClone(licenses),
+          sessions: structuredClone(sessions),
+          challenges: structuredClone(challenges),
+          auditLog: structuredClone(auditLog),
+        };
+        try {
+          return await fn({ query: runQuery, exec: async (sql) => { ddlExecuted += sql; } });
+        } catch (err) {
+          migrations = snap.migrations;
+          orders = snap.orders;
+          webhookEvents = snap.webhookEvents;
+          pendingReversals = snap.pendingReversals;
+          entitlements = snap.entitlements;
+          licenses = snap.licenses;
+          sessions = snap.sessions;
+          challenges = snap.challenges;
+          auditLog = snap.auditLog;
+          throw err;
+        }
+      };
+      const result = txQueue.then(run, run);
+      txQueue = result.then(() => undefined, () => undefined);
+      return result;
     },
   };
   return executor;
@@ -676,6 +769,7 @@ test('transactional email adapters (memory, resend, postmark, webhook) deliver l
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
   const baseLiveEnv = {
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
     FRAMINO_PAYMENT_MODE: 'live',
     FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
     FRAMINO_PAYMENT_PROVIDER: 'stripe',
@@ -905,6 +999,7 @@ test('S3/R2 remote private artifact storage verifies AWS SigV4, checksums, Ed255
     FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID: 'R2ACCESSKEY',
     FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY: 'R2SECRETKEY',
     FRAMINO_PRIVATE_ARTIFACTS_FORCE_PATH_STYLE: 'true',
+    FRAMINO_PRIVATE_ARTIFACTS_LAYOUT: 'objects',
     FRAMINO_PRIVATE_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64: Buffer.from(manifestKeys.publicKey).toString('base64'),
   });
   const storage = createArtifactStorage(config);
@@ -986,4 +1081,381 @@ test('S3/R2 remote private artifact storage verifies AWS SigV4, checksums, Ed255
 
   bucketObjects.set('releases/launch-kit/1.0.0/../escape.txt', { body: Buffer.from('escape') });
   await assert.rejects(() => storage.inspectRelease('launch-kit', '1.0.0'), { code: 'path_traversal' });
+});
+
+test('C2/CR-11: PostgresCommerceStore normalizes PG TIMESTAMPTZ wire text so offline licenses verify on download', async (t) => {
+  const pgExec = createInMemoryPgExecutor({ simulatePgTimestamptz: true });
+  const pgStore = new PostgresCommerceStore({ executor: pgExec, autoMigrate: true });
+  const root = mkdtempSync(join(tmpdir(), 'framino-c2-tz-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const relDir = join(root, 'launch-kit', '1.0.0');
+  mkdirSync(relDir, { recursive: true });
+  writeFileSync(join(relDir, 'SKILL.md'), '# Launch Kit\n', 'utf8');
+
+  const config = loadConfig({
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'sandbox',
+    FRAMINO_PRIVATE_ARTIFACTS_DIR: root,
+  });
+  const chk = await startCheckout({ store: pgStore, config, skuId: 'launch-kit', buyerEmail: 'tz@example.com', idempotencyKey: 'idem_tz_1' });
+  const rawPaid = JSON.stringify({
+    id: 'evt_tz_paid',
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: {
+      object: {
+        id: chk.order.providerSessionId,
+        payment_status: 'paid',
+        payment_intent: 'pi_tz_1',
+        amount_total: 2900,
+        currency: 'usd',
+        customer_email: 'tz@example.com',
+        client_reference_id: chk.order.id,
+        metadata: { order_id: chk.order.id, sku: 'launch-kit' },
+      },
+    },
+  });
+  const processed = await handlePaymentWebhook({
+    store: pgStore,
+    config,
+    provider: 'sandbox',
+    rawBody: rawPaid,
+    headers: { 'stripe-signature': signStripeWebhook(rawPaid, config.testWebhookSecret) },
+  });
+  assert.equal(processed.action, 'paid');
+  const storedCert = await pgStore.getLicense(processed.entitlement.licenseId);
+  assert.ok(storedCert);
+  assert.match(storedCert.issuedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.equal(verifyOfflineLicense(storedCert, config.licensePublicKeyPem).valid, true);
+
+  const grant = await createSignedDownloadGrant({ store: pgStore, config, email: 'tz@example.com', sku: 'launch-kit', version: '1.0.0' });
+  const dl = await fulfillSignedDownload({ store: pgStore, config, token: grant.token });
+  assert.equal(dl.filename, 'framino-launch-kit-1.0.0.tar.gz');
+});
+
+test('M1/M2/M3: Postgres transactions preserve pending reversals on rollback, enforce terminal order monotonicity, and handle concurrent idempotency/entitlements', async () => {
+  const config = loadConfig({
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'sandbox',
+  });
+
+  // M2: Rollback preserves pending reversal if order update fails after takePendingReversal.
+  let failSaveOrder = false;
+  const pgExec = createInMemoryPgExecutor({
+    failOnSql: (sql) => failSaveOrder && sql.startsWith('INSERT INTO framino_orders'),
+  });
+  const pgStore = new PostgresCommerceStore({ executor: pgExec, autoMigrate: true });
+  const chk = await startCheckout({ store: pgStore, config, skuId: 'launch-kit', buyerEmail: 'm2@example.com', idempotencyKey: 'idem_m2_1' });
+  await pgStore.savePendingReversal({
+    key: 'sandbox:evt_early_ref',
+    provider: 'sandbox',
+    eventId: 'evt_early_ref',
+    action: 'refunded',
+    orderId: chk.order.id,
+    providerPaymentId: 'pi_m2_1',
+    providerChargeId: null,
+    mode: 'test',
+    recordedAt: new Date().toISOString(),
+  });
+  const rawPaid = JSON.stringify({
+    id: 'evt_m2_paid',
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: {
+      object: {
+        id: chk.order.providerSessionId,
+        payment_status: 'paid',
+        payment_intent: 'pi_m2_1',
+        amount_total: 2900,
+        currency: 'usd',
+        customer_email: 'm2@example.com',
+        client_reference_id: chk.order.id,
+        metadata: { order_id: chk.order.id, sku: 'launch-kit' },
+      },
+    },
+  });
+  failSaveOrder = true;
+  await assert.rejects(() => handlePaymentWebhook({
+    store: pgStore,
+    config,
+    provider: 'sandbox',
+    rawBody: rawPaid,
+    headers: { 'stripe-signature': signStripeWebhook(rawPaid, config.testWebhookSecret) },
+  }), /Simulated SQL failure/);
+  // Pending reversal MUST still exist because the transaction rolled back!
+  assert.equal(pgExec.pendingReversals().size, 1);
+
+  // Retry succeeds atomically, marking order refunded and granting no entitlement.
+  failSaveOrder = false;
+  const settled = await handlePaymentWebhook({
+    store: pgStore,
+    config,
+    provider: 'sandbox',
+    rawBody: rawPaid,
+    headers: { 'stripe-signature': signStripeWebhook(rawPaid, config.testWebhookSecret) },
+  });
+  assert.equal(settled.action, 'refunded');
+  assert.equal(settled.entitlement, null);
+  assert.equal(pgExec.pendingReversals().size, 0);
+  assert.equal((await pgStore.getOrder(chk.order.id))?.status, 'refunded');
+
+  // M1: Terminal monotonicity prevents refunded order from reverting to paid.
+  const ord = await pgStore.getOrder(chk.order.id);
+  const attempted = await pgStore.saveOrder({ ...ord, status: 'paid' });
+  assert.equal(attempted.status, 'refunded');
+
+  // M3: Concurrent startCheckout with identical idempotency key does not fail with 500.
+  const [c1, c2] = await Promise.allSettled([
+    startCheckout({ store: pgStore, config, skuId: 'launch-kit', buyerEmail: 'race@example.com', idempotencyKey: 'idem_race_1' }),
+    startCheckout({ store: pgStore, config, skuId: 'launch-kit', buyerEmail: 'race@example.com', idempotencyKey: 'idem_race_1' }),
+  ]);
+  assert.equal(c1.status, 'fulfilled');
+  if (c2.status === 'fulfilled') {
+    assert.equal(c2.value.order.id, c1.value.order.id);
+  } else {
+    assert.equal(c2.reason.statusCode, 409);
+  }
+
+  // M3: Duplicate paid webhook events for the same order do not crash on unique order_id.
+  const raceOrder = c1.value.order;
+  const makePaid = (id) => JSON.stringify({
+    id,
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: {
+      object: {
+        id: raceOrder.providerSessionId,
+        payment_status: 'paid',
+        payment_intent: 'pi_race_1',
+        amount_total: 2900,
+        currency: 'usd',
+        customer_email: 'race@example.com',
+        client_reference_id: raceOrder.id,
+        metadata: { order_id: raceOrder.id, sku: 'launch-kit' },
+      },
+    },
+  });
+  const bodyA = makePaid('evt_race_a');
+  const bodyB = makePaid('evt_race_b');
+  const [wA, wB] = await Promise.all([
+    handlePaymentWebhook({ store: pgStore, config, provider: 'sandbox', rawBody: bodyA, headers: { 'stripe-signature': signStripeWebhook(bodyA, config.testWebhookSecret) } }),
+    handlePaymentWebhook({ store: pgStore, config, provider: 'sandbox', rawBody: bodyB, headers: { 'stripe-signature': signStripeWebhook(bodyB, config.testWebhookSecret) } }),
+  ]);
+  assert.equal(wA.ok, true);
+  assert.equal(wB.ok, true);
+  assert.equal(wA.entitlement.id, wB.entitlement.id);
+});
+
+test('M4/M5/CR-9/Item14: PgWireClient strips IPv6 brackets, enforces startup timeout through auth, validates SCRAM iterations, and cleans up failed sockets', async () => {
+  const ipv6Cfg = parsePostgresUrl('postgresql://u:p@[::1]:5432/framino');
+  assert.equal(ipv6Cfg.host, '::1');
+  assert.equal(ipv6Cfg.sslMode, 'disable');
+
+  // 1. Stalled auth handshake triggers startup timeout and does not deadlock queue.
+  /** @type {Set<net.Socket>} */
+  const stallSockets = new Set();
+  const stallServer = net.createServer((sock) => {
+    stallSockets.add(sock);
+    sock.on('error', () => {});
+    sock.on('close', () => stallSockets.delete(sock));
+    sock.resume();
+  });
+  await new Promise((resolve) => stallServer.listen(0, '127.0.0.1', resolve));
+  const stallAddr = /** @type {import('node:net').AddressInfo} */ (stallServer.address());
+  const stallClient = new PgWireClient(`postgresql://u:p@127.0.0.1:${stallAddr.port}/framino?sslmode=disable`, { connectTimeoutMs: 120 });
+  try {
+    await assert.rejects(() => stallClient.query('SELECT 1'), /timed out/i);
+    assert.equal(stallClient.socket, null);
+    assert.equal(stallClient.connectingSocket, null);
+  } finally {
+    await stallClient.close();
+    for (const s of stallSockets) s.destroy();
+    await new Promise((resolve) => stallServer.close(resolve));
+  }
+
+  // 2. Auth failure destroys socket (M5) and invalid SCRAM iteration count is rejected (Item 14).
+  let connections = 0;
+  const frame = (type, payload) => {
+    const b = Buffer.alloc(5 + payload.length);
+    b.write(type, 0, 1, 'ascii');
+    b.writeInt32BE(4 + payload.length, 1);
+    payload.copy(b, 5);
+    return b;
+  };
+  const authMsg = (code, extra = Buffer.alloc(0)) => {
+    const p = Buffer.alloc(4 + extra.length);
+    p.writeInt32BE(code, 0);
+    extra.copy(p, 4);
+    return frame('R', p);
+  };
+  /** @type {Set<net.Socket>} */
+  const badAuthSockets = new Set();
+  const badAuthServer = net.createServer((sock) => {
+    badAuthSockets.add(sock);
+    sock.on('error', () => {});
+    sock.on('close', () => badAuthSockets.delete(sock));
+    connections += 1;
+    let stage = 'startup';
+    sock.on('data', (chunk) => {
+      if (stage === 'startup') {
+        stage = 'sasl';
+        sock.write(authMsg(10, Buffer.from('SCRAM-SHA-256\0\0', 'utf8')));
+      } else if (stage === 'sasl') {
+        stage = 'done';
+        const str = chunk.toString('utf8');
+        const r = /r=([^,]+)/.exec(str)?.[1] ?? '';
+        // Send absurdly high iteration count to verify bounds check.
+        sock.write(authMsg(11, Buffer.from(`r=${r}srv,s=c2FsdA==,i=99999999`, 'utf8')));
+      }
+    });
+  });
+  await new Promise((resolve) => badAuthServer.listen(0, '127.0.0.1', resolve));
+  const badAddr = /** @type {import('node:net').AddressInfo} */ (badAuthServer.address());
+  const badClient = new PgWireClient(`postgresql://u:p@127.0.0.1:${badAddr.port}/framino?sslmode=disable`, { connectTimeoutMs: 500 });
+  try {
+    await assert.rejects(() => badClient.query('SELECT 1'), /iteration count/i);
+    assert.equal(badClient.socket, null, 'failed auth must not leave socket assigned');
+    await assert.rejects(() => badClient.query('SELECT 1'), /iteration count/i);
+    assert.equal(connections, 2, 'second query must reconnect rather than reusing failed socket');
+  } finally {
+    await badClient.close();
+    for (const s of badAuthSockets) s.destroy();
+    await new Promise((resolve) => badAuthServer.close(resolve));
+  }
+});
+
+test('M6/CR-15: live mode rejects plaintext http:// for FRAMINO_PUBLIC_URL, FRAMINO_EMAIL_WEBHOOK_URL, and FRAMINO_EMAIL_API_URL', () => {
+  const pair = generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const liveBase = {
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'live',
+    FRAMINO_ALLOW_LIVE_PAYMENTS: 'true',
+    FRAMINO_PAYMENT_PROVIDER: 'stripe',
+    STRIPE_SECRET_KEY: ['sk', 'live', 'fixture', '002'].join('_'),
+    STRIPE_WEBHOOK_SECRET: 'whsec_live_fixture',
+    FRAMINO_SESSION_SECRET: randomBytes(32).toString('hex'),
+    FRAMINO_LICENSE_PRIVATE_KEY_B64: Buffer.from(pair.privateKey).toString('base64'),
+    FRAMINO_LICENSE_PUBLIC_KEY_B64: Buffer.from(pair.publicKey).toString('base64'),
+    FRAMINO_PRIVATE_ARTIFACTS_DIR: tmpdir(),
+    RESEND_API_KEY: 're_live_fixture',
+  };
+  assert.throws(() => loadConfig({ ...liveBase, FRAMINO_PUBLIC_URL: 'http://framino.dev' }), /FRAMINO_PUBLIC_URL/);
+  assert.throws(() => loadConfig({ ...liveBase, FRAMINO_EMAIL_PROVIDER: 'webhook', FRAMINO_EMAIL_WEBHOOK_URL: 'http://mail.internal/send' }), /FRAMINO_EMAIL_WEBHOOK_URL/);
+  assert.throws(() => loadConfig({ ...liveBase, FRAMINO_EMAIL_API_URL: 'http://api.resend.invalid/emails' }), /FRAMINO_EMAIL_API_URL/);
+});
+
+test('CR-13/CR-14/Item13/CR-7/CR-4: atomic OTP consumption, atomic challenge limits, email redirect guard, delayed grant TTL, and per-release availability fallback', async () => {
+  const pgStore = new PostgresCommerceStore({ executor: createInMemoryPgExecutor(), autoMigrate: true });
+  const config = loadConfig({
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'test',
+    FRAMINO_PAYMENT_PROVIDER: 'sandbox',
+    FRAMINO_EXPOSE_DEV_AUTH_CODE: 'true',
+    FRAMINO_DOWNLOAD_TTL_SECONDS: '30',
+  });
+
+  // CR-14: Concurrent OTP verification mints only one session.
+  const ch = await createEmailChallenge(pgStore, 'otp@example.com', config, '198.51.100.1');
+  const [s1, s2] = await Promise.all([
+    verifyEmailChallenge(pgStore, ch.challengeId, ch.devPreviewCode, config),
+    verifyEmailChallenge(pgStore, ch.challengeId, ch.devPreviewCode, config),
+  ]);
+  assert.equal([s1, s2].filter(Boolean).length, 1);
+
+  // CR-13: Concurrent challenge creation respects per-email limit of 5.
+  const results = await Promise.allSettled(
+    Array.from({ length: 8 }, () => createEmailChallenge(pgStore, 'burst@example.com', config, '198.51.100.2')),
+  );
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 5);
+
+  // Item 13: Email adapter passes redirect: 'error' and AbortSignal.
+  /** @type {any} */
+  let capturedInit = null;
+  const sender = createEmailSender(
+    loadConfig({ FRAMINO_EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_k', FRAMINO_EMAIL_FROM: 'a@b.dev' }),
+    { fetchImpl: async (_u, init) => { capturedInit = init; return new Response(JSON.stringify({ id: 'ok' }), { status: 200 }); } },
+  );
+  await sender.sendAuthCode({ to: 'x@y.dev', code: '123456', challengeId: 'c1', expiresInSeconds: 600, publicUrl: 'https://framino.dev' });
+  assert.equal(capturedInit.redirect, 'error');
+  assert.ok(capturedInit.signal);
+
+  // CR-7: createSignedDownloadGrant computes expiry after async checkAvailability.
+  const chk = await startCheckout({ store: pgStore, config, skuId: 'launch-kit', buyerEmail: 'ttl@example.com', idempotencyKey: 'idem_ttl_1' });
+  const rawPaid = JSON.stringify({
+    id: 'evt_ttl_paid',
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: {
+      object: {
+        id: chk.order.providerSessionId,
+        payment_status: 'paid',
+        payment_intent: 'pi_ttl_1',
+        amount_total: 2900,
+        currency: 'usd',
+        customer_email: 'ttl@example.com',
+        client_reference_id: chk.order.id,
+        metadata: { order_id: chk.order.id, sku: 'launch-kit' },
+      },
+    },
+  });
+  await handlePaymentWebhook({
+    store: pgStore,
+    config,
+    provider: 'sandbox',
+    rawBody: rawPaid,
+    headers: { 'stripe-signature': signStripeWebhook(rawPaid, config.testWebhookSecret) },
+  });
+  let afterCheckMs = 0;
+  /** @type {import('../src/commerce/artifact-storage.mjs').ArtifactStorageAdapter} */
+  const slowStorage = {
+    mode: 's3',
+    configured: true,
+    async checkAvailability() {
+      await new Promise((r) => setTimeout(r, 1100));
+      afterCheckMs = Date.now();
+      return { available: true, reason: '', fileCount: 1, storage: 's3' };
+    },
+    async inspectRelease() {
+      return { available: false, reason: 'unused', files: [], rootDir: '' };
+    },
+  };
+  const grant = await createSignedDownloadGrant({ store: pgStore, config, storage: slowStorage, email: 'ttl@example.com', sku: 'launch-kit', version: '1.0.0' });
+  const expSec = Math.floor(Date.parse(grant.expiresAt) / 1000);
+  assert.ok(expSec >= Math.floor(afterCheckMs / 1000) + 30);
+
+  // CR-4: /api/distribution/releases isolates per-release checkAvailability errors.
+  /** @type {import('../src/commerce/artifact-storage.mjs').ArtifactStorageAdapter} */
+  const flakyStorage = {
+    mode: 's3',
+    configured: true,
+    async checkAvailability() {
+      throw new Error('transient S3 500');
+    },
+    async inspectRelease() {
+      throw new Error('transient S3 500');
+    },
+  };
+  const app = createWebApp({ config, store: pgStore, artifactStorage: flakyStorage });
+  const srv = createHttpServer((req, res) => { void app.handler(req, res); });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = /** @type {import('node:net').AddressInfo} */ (srv.address());
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const c = await (await fetch(`${base}/api/auth/request-code`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'ttl@example.com' }) })).json();
+    const v = await fetch(`${base}/api/auth/verify-code`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId: c.challengeId, code: c.devPreviewCode }) });
+    const cookie = (v.headers.get('set-cookie') ?? '').split(';')[0];
+    const relRes = await fetch(`${base}/api/distribution/releases`, { headers: { Cookie: cookie } });
+    assert.equal(relRes.status, 200);
+    const relJson = await relRes.json();
+    assert.equal(relJson.releases.length, 1);
+    assert.equal(relJson.releases[0].available, false);
+    assert.match(relJson.releases[0].reason, /transient S3 500/);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
 });

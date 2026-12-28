@@ -87,17 +87,11 @@ export function parseCookies(header) {
 export async function createEmailChallenge(store, rawEmail, config, clientIp = '', emailSender) {
   const email = normalizeEmail(rawEmail);
   const ip = String(clientIp ?? '').trim().slice(0, 64);
-  if ((await store.countRecentAuthChallenges(email)) >= MAX_CHALLENGES_PER_EMAIL) {
-    throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
-  }
-  if (ip && (await store.countRecentAuthChallengesByIp(ip)) >= MAX_CHALLENGES_PER_IP) {
-    throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
-  }
   const id = `chl_${randomBytes(12).toString('hex')}`;
   const code = String(randomInt(100000, 1000000));
   const now = Date.now();
   const expiresInSeconds = Math.floor(CHALLENGE_TTL_MS / 1000);
-  await store.saveAuthChallenge({
+  const challengeRecord = {
     id,
     email,
     codeHash: sha256Hex(`${id}:${code}:${config.sessionSecret}`),
@@ -106,7 +100,23 @@ export async function createEmailChallenge(store, rawEmail, config, clientIp = '
     used: false,
     attempts: 0,
     clientIp: ip,
-  });
+  };
+  if (store.createAuthChallengeWithLimits) {
+    await store.createAuthChallengeWithLimits(challengeRecord, {
+      maxGlobal: 500,
+      maxPerEmail: MAX_CHALLENGES_PER_EMAIL,
+      maxPerIp: MAX_CHALLENGES_PER_IP,
+      windowMs: CHALLENGE_TTL_MS,
+    });
+  } else {
+    if ((await store.countRecentAuthChallenges(email)) >= MAX_CHALLENGES_PER_EMAIL) {
+      throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+    }
+    if (ip && (await store.countRecentAuthChallengesByIp(ip)) >= MAX_CHALLENGES_PER_IP) {
+      throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
+    }
+    await store.saveAuthChallenge(challengeRecord);
+  }
 
   let deliveryProvider = emailSender?.provider ?? 'memory';
   if (emailSender) {
@@ -182,7 +192,12 @@ export async function verifyEmailChallenge(store, challengeId, code, config) {
     await store.recordAuthChallengeFailure(challenge.id);
     return null;
   }
-  await store.markAuthChallengeUsed(challenge.id);
+  const consumed = store.consumeAuthChallenge
+    ? await store.consumeAuthChallenge(challenge.id, 5)
+    : (await store.markAuthChallengeUsed(challenge.id), true);
+  if (!consumed) {
+    return null;
+  }
   try {
     return await issueSession(store, challenge.email, config);
   } catch (err) {

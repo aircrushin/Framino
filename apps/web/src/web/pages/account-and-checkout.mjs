@@ -1,5 +1,5 @@
 // @ts-check
-import { formatUsd, PRODUCTS } from '../../commerce/catalog.mjs';
+import { formatUsd } from '../../commerce/catalog.mjs';
 import { createArtifactStorage } from '../../commerce/artifact-storage.mjs';
 import { buildUtmUrl, LAUNCH_CHANNEL_ASSETS } from '../../growth/launch-kit-assets.mjs';
 import { buildBreadcrumbJsonLd, buildSeoMeta } from '../../growth/seo.mjs';
@@ -54,17 +54,37 @@ export async function renderAccountPage({ config, store, artifactStorage, search
     const orders = await store.listOrdersByEmail(signedInEmail);
     const entitlements = await store.listEntitlementsByEmail(signedInEmail);
     const storage = artifactStorage ?? createArtifactStorage(config);
-    const artifactCheck = await storage.checkAvailability('launch-kit', PRODUCTS['launch-kit'].currentVersion).catch((err) => ({
-      available: false,
-      reason: err instanceof Error ? err.message : 'Private storage check failed.',
-      fileCount: 0,
-      storage: storage.mode,
+    /** @type {Map<string, { available: boolean, reason: string, fileCount: number, storage: 'local' | 's3' }>} */
+    const availabilityByRelease = new Map();
+    const releasePairs = [];
+    for (const ent of entitlements) {
+      if (ent.status !== 'active') continue;
+      const key = `${ent.sku}@${ent.purchasedVersion}`;
+      if (!availabilityByRelease.has(key)) {
+        availabilityByRelease.set(key, { available: false, reason: '', fileCount: 0, storage: storage.mode });
+        releasePairs.push({ key, sku: ent.sku, version: ent.purchasedVersion });
+      }
+    }
+    await Promise.all(releasePairs.map(async ({ key, sku, version }) => {
+      const check = await storage.checkAvailability(sku, version).catch((err) => ({
+        available: false,
+        reason: err instanceof Error ? err.message : 'Private storage check failed.',
+        fileCount: 0,
+        storage: storage.mode,
+      }));
+      availabilityByRelease.set(key, check);
     }));
 
     const entitlementRows = entitlements.length === 0
       ? `<div class="notice-box">No active Launch Kit entitlements found for <strong>${esc(signedInEmail)}</strong> yet. Entitlements activate only after a verified payment webhook. <a href="/pricing" style="text-decoration: underline;">Go to Pricing</a>.</div>`
       : entitlements.map((ent) => {
         const active = ent.status === 'active';
+        const artifactCheck = availabilityByRelease.get(`${ent.sku}@${ent.purchasedVersion}`) ?? {
+          available: false,
+          reason: 'Private storage availability was not checked.',
+          fileCount: 0,
+          storage: storage.mode,
+        };
         return `
         <article class="tier-panel${active ? ' tier-panel-featured' : ''}" style="gap: 14px;">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">

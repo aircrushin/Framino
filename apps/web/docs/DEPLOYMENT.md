@@ -82,8 +82,9 @@ Verify:
 2. Click **Test tampered signature (401)** and confirm `HTTP 401` with zero entitlement granted.
 3. Click **Send signed paid webhook** and confirm redirect to `/account`.
 4. Sign in via `/account` using the test-mode verification code, download `framino-license.json`, and request a short-lived signed `.tar.gz` download.
-5. Run the automated delivery test against your local private pack:
+5. From the repository root, run the automated delivery test against your local private pack:
    ```bash
+   # Run from the repository root
    FRAMINO_LAUNCH_PACK=/var/lib/framino-private-source/index.mjs \
      node --test apps/web/test/launch-kit-delivery.test.mjs
    ```
@@ -136,9 +137,9 @@ If upstream email delivery fails, `/api/auth/request-code` burns the undelivered
 `@framino/web` uses one unified storage adapter (`src/commerce/artifact-storage.mjs`) configured by `FRAMINO_PRIVATE_ARTIFACTS_*` environment variables:
 
 - **Option A (`local`)**: an external read-only private volume mounted at `FRAMINO_PRIVATE_ARTIFACTS_DIR` (Docker, VPS, Fly.io volume, Railway volume, Kubernetes PVC).
-- **Option B (`s3`)**: a private S3-compatible object storage bucket (AWS S3, Cloudflare R2, or MinIO) authenticated via zero-dependency AWS Signature Version 4 (`redirect: 'error'`), supporting both:
-  1. **Ed25519-signed release bundles** (`<prefix>/<sku>/<version>/{release.tar.gz,release.tar.gz.sig}` produced by `skills/framino-launch/package-release.mjs`, verified fail-closed before decompression).
-  2. **Prefixed object trees** (`<prefix>/<sku>/<version>/*` with `x-amz-meta-sha256` checks and optional Ed25519 `RELEASE_MANIFEST.json` + `RELEASE_MANIFEST.sig` verification).
+- **Option B (`s3`)**: a private S3-compatible object storage bucket (AWS S3, Cloudflare R2, or MinIO) authenticated via zero-dependency AWS Signature Version 4 (`redirect: 'error'`), supporting:
+  1. **Ed25519-signed release bundles (default, `FRAMINO_PRIVATE_ARTIFACTS_LAYOUT=bundle`)**: `<prefix>/<sku>/<version>/{release.tar.gz,release.tar.gz.sig}` produced by `skills/framino-launch/package-release.mjs`, verified fail-closed before decompression (never silently downgrading to unsigned object trees).
+  2. **Prefixed object trees (opt-in, `FRAMINO_PRIVATE_ARTIFACTS_LAYOUT=objects`)**: `<prefix>/<sku>/<version>/*` with `x-amz-meta-sha256` checks and fail-closed Ed25519 `RELEASE_MANIFEST.json` + `RELEASE_MANIFEST.sig` verification whenever any Ed25519 verification key is configured.
 
 #### Option A — External Mounted Private Volume (`local`)
 1. Run `stage-kit.mjs` into an empty staging directory outside the repository.
@@ -152,10 +153,11 @@ If upstream email delivery fails, `/api/auth/request-code` burns the undelivered
 
 #### Option B — Remote Controlled S3 / Cloudflare R2 Private Bucket (`s3`)
 
-**Step 1: Package and Ed25519-sign the staged release**
-Run `package-release.mjs` on the staged directory created in §1.2. It enforces strict Launch Kit completeness (all 10 files, 25 paid components, 4 paid templates), builds a deterministic `release.tar.gz`, computes `release.sha256`, and signs `release.tar.gz` with your Ed25519 private key:
+**Step 1: Package and Ed25519-sign the staged release (from the repository root)**
+Run `package-release.mjs` from the repository root on the staged directory created in §1.2. It enforces strict Launch Kit completeness (all 10 files, 25 paid components, 4 paid templates), builds a deterministic `release.tar.gz`, computes `release.sha256`, and signs `release.tar.gz` with your Ed25519 private key:
 
 ```bash
+# Run from the repository root
 node skills/framino-launch/package-release.mjs \
   /var/lib/framino-private-releases/launch-kit/1.0.0 \
   /var/lib/framino-release-bundles/launch-kit-1.0.0 \
@@ -170,8 +172,9 @@ This produces four files outside the checkout:
 - `release.sha256` — SHA-256 checksum record
 - `release-meta.json` — non-secret inventory (`fileCount`, `bytes`, `sha256`, `keyFingerprint`, per-file hashes)
 
-**Step 2: Verify the packaged bundle offline before uploading**
+**Step 2: Verify the packaged bundle offline before uploading (from the repository root)**
 ```bash
+# Run from the repository root
 node skills/framino-launch/package-release.mjs \
   --verify /var/lib/framino-release-bundles/launch-kit-1.0.0 \
   --public-key /var/lib/framino-keys/issuer.pem \
@@ -212,15 +215,16 @@ FRAMINO_PRIVATE_ARTIFACTS_PREFIX=private-releases
 FRAMINO_PRIVATE_ARTIFACTS_ACCESS_KEY_ID=<read-only-access-key-id>
 FRAMINO_PRIVATE_ARTIFACTS_SECRET_ACCESS_KEY=<read-only-secret-access-key>
 FRAMINO_PRIVATE_ARTIFACTS_FORCE_PATH_STYLE=true
+FRAMINO_PRIVATE_ARTIFACTS_LAYOUT=bundle
 # Optional: separate Ed25519 SPKI public key (base64 PEM) for verifying remote release bundles or RELEASE_MANIFEST.json
 FRAMINO_PRIVATE_ARTIFACTS_MANIFEST_PUBLIC_KEY_B64=
 ```
 
-(For AWS S3, set `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT=https://s3.<region>.amazonaws.com` and `FRAMINO_PRIVATE_ARTIFACTS_REGION=<region>`. Live mode rejects any non-`https://` endpoint.)
+(For AWS S3, set `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT=https://s3.<region>.amazonaws.com` and `FRAMINO_PRIVATE_ARTIFACTS_REGION=<region>`. Live mode rejects non-`https://` values for `FRAMINO_PUBLIC_URL`, `FRAMINO_PRIVATE_ARTIFACTS_ENDPOINT`, `FRAMINO_EMAIL_WEBHOOK_URL`, and `FRAMINO_EMAIL_API_URL`.)
 
 At download time, `@framino/web`:
 1. Verifies the buyer's short-lived HMAC download grant and live server-side entitlement (catching revocations/refunds).
-2. Fetches `release.tar.gz` and `release.tar.gz.sig` from the private bucket using AWS Signature Version 4 (`redirect: 'error'`), or falls back to the prefixed object-tree layout if no bundle object exists.
+2. Fetches `release.tar.gz` and `release.tar.gz.sig` from the private bucket using AWS Signature Version 4 (`redirect: 'error'`). Default `bundle` layout never falls back to unsigned object trees; object-tree mode is opt-in via `FRAMINO_PRIVATE_ARTIFACTS_LAYOUT=objects` and requires fail-closed Ed25519 `RELEASE_MANIFEST.json`/`RELEASE_MANIFEST.sig` verification whenever a verification key is configured.
 3. Verifies the Ed25519 signature of `release.tar.gz` **before** decompressing (tampered bucket objects fail closed with `503 artifact_signature_invalid`).
 4. Enforces 50 MiB decompression cap, regular-file-only tar entries, zero symlinks, zero path traversal, Windows device-name/case-collision guards, POSIX ustar 99-byte path limits, and reserved-filename blocking (`CHECKSUMS.sha256`, `CHECKSUMS.sig`, `framino-license.json`, `OFFLINE_RIGHTS.txt`).
 5. Embeds the buyer's signed `framino-license.json`, `OFFLINE_RIGHTS.txt`, `CHECKSUMS.sha256`, and Ed25519 `CHECKSUMS.sig`, and streams `framino-launch-kit-1.0.0.tar.gz`.
@@ -229,6 +233,7 @@ At download time, `@framino/web`:
 After downloading `framino-launch-kit-1.0.0.tar.gz` and saving the account's Ed25519 public key as `issuer.pem` (obtained separately from `/account`, never from inside the archive):
 
 ```bash
+# Run from the repository root
 mkdir -p /tmp/framino-kit-extract
 tar -xzf /path/to/framino-launch-kit-1.0.0.tar.gz -C /tmp/framino-kit-extract
 node skills/framino-launch/install-kit.mjs /tmp/framino-kit-extract/framino-launch-kit-1.0.0 --public-key /path/to/issuer.pem
