@@ -15,8 +15,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyOps, EditError } from '../../../server/ops.mjs';
 import { filmHead } from '../../../../src/film-doc.mjs';
 import { api, ApiError, projectEvents, type Film, type Op, type ProjectFilm } from '../api';
+import { lookup } from '../i18n';
 import { inverse } from './undo';
-import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps';
+import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, stepAction, type BrokenFilmRefusal, type Steps } from './steps';
 
 export type FilmState = { value: Film; rev: string };
 
@@ -40,8 +41,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
   const [error, setError] = useState<string | null>(null);
   /** why film.html cannot be read now (null: it can) */
   const [broken, setBroken] = useState<string | null>(null);
-  const brokenRev = useRef<string | null>(null);
-  const brokenReason = useRef<string | null>(null);
+  const brokenState = useRef<BrokenFilmRefusal | null>(null);
   /** edits applied here and not yet written */
   const pending = useRef(0);
   const [steps, setStepsState] = useState<Steps<Step>>({ done: [], undone: [] });
@@ -66,14 +66,13 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
     if (!accept()) return 'stale';
     read.current(latest);
     if (latest.filmMissing || !latest.doc || !latest.value) {
-      const whyBroken = latest.filmMissing ? 'film.html is missing' : latest.problems.join('\n') || 'film.html cannot be read';
-      brokenRev.current = latest.rev;
-      brokenReason.current = whyBroken;
-      setBroken(latest.filmMissing ? null : whyBroken);
+      const detail = latest.filmMissing ? undefined : latest.problems.join('\n') || undefined;
+      brokenState.current = { rev: latest.rev, missing: Boolean(latest.filmMissing), detail };
+      setBroken(latest.filmMissing ? null : detail || lookup('project.filmUnreadable'));
       return 'broken';
     }
-    if (!force && !brokenRev.current && latest.rev === ref.current?.rev) return 'current';
-    if (brokenRev.current) { brokenRev.current = null; brokenReason.current = null; setBroken(null); setError(null); }
+    if (!force && !brokenState.current && latest.rev === ref.current?.rev) return 'current';
+    if (brokenState.current) { brokenState.current = null; setBroken(null); setError(null); }
     const next = { value: latest.value, rev: latest.rev };
     ref.current = next;
     setState(next);
@@ -96,7 +95,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
         if (life.signal.aborted || pending.current) return;
         const job = wanted;
         wanted = null;
-        if (!job.force && job.rev && job.rev === ref.current?.rev && !brokenRev.current) return;
+        if (!job.force && job.rev && job.rev === ref.current?.rev && !brokenState.current) return;
         const before = ref.current;
         try {
           const result = await fromServer({
@@ -128,7 +127,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
       /* The stream's initial project snapshot comes after the watcher is attached. Catch a write between the
          first HTTP read and that attachment, and recheck when a temporarily missing file is reported. */
       else if (event.type === 'project') request();
-      else if (event.type === 'film-missing') { brokenRev.current ??= 'missing'; brokenReason.current ??= 'film.html is missing'; request(); }
+      else if (event.type === 'film-missing') { brokenState.current ??= { rev: 'missing', missing: true }; request(); }
     });
     const visible = () => { if (document.visibilityState === 'visible') request(); };
     document.addEventListener('visibilitychange', visible);
@@ -152,8 +151,8 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
     const current = ref.current;
     if (!current || !ops.length) return Promise.resolve(null);
     /* film.html cannot be read: the edit could not be written, and shown it would draw the picture again from the
-       broken file. Return a non-null reason so callers never mistake a refused edit for persisted success. */
-    const blocked = brokenEditReason(brokenRev.current, brokenReason.current);
+       broken file. Return a non-null localized reason so callers never mistake a refused edit for persisted success. */
+    const blocked = brokenEditReason(brokenState.current, lookup);
     if (blocked) return Promise.resolve(blocked);
     let after: Film;
     try { after = applyOps(structuredClone(current.value), ops) as Film; }
@@ -191,7 +190,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
           setState(current);
           changed.current(current.value, 'server');
         }
-        const outcome = editRollbackResult(why, recovered);
+        const outcome = editRollbackResult(why, recovered, lookup);
         if (!quiet && outcome.setBannerError) setError(outcome.error);
         return outcome.error;
       }
@@ -233,19 +232,20 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
   /* a step of the film: one whose ops cannot be applied or written now (the agent removed its clip since) leaves both
      lists, as one of another file does, so the next undo takes the step before it and the history ends at the oldest.
      Resolves once the next step can be taken: at once for film.html alone, once written for another file. */
-  const step = useCallback((one: Step, kind: 'undo' | 'redo'): Promise<void> => {
-    if (brokenRev.current) return Promise.resolve();
+  const step = useCallback((one: Step, kind: 'undo' | 'redo'): Promise<boolean> => {
     const ops = kind === 'undo' ? one.undo : one.redo;
+    const action = stepAction(Boolean(one.outside), ops.length, Boolean(brokenState.current));
+    if (action === 'blocked') return Promise.resolve(false);
+    if (action === 'outside-only') return runOutside(one, kind).then(() => true);
     const drop = (why: string | null) => { if (why) setSteps((s) => dropStep(s, one)); };
-    if (one.outside && !ops.length) return runOutside(one, kind).then(() => {});
     /* film.html and another file: the other file first, both ways (it can be refused: written since), film.html only
        once it is written, so the two never disagree */
-    if (one.outside) return runOutside(one, kind).then((ok) => (ok ? run(ops, kind).then(drop) : undefined));
+    if (action === 'outside-and-film') return runOutside(one, kind).then((ok) => (ok ? run(ops, kind).then(drop) : undefined)).then(() => true);
     /* nothing to apply (an edit that changed nothing): it only moves */
-    if (!ops.length) { setSteps((s) => moveStep(s, one, kind)); return Promise.resolve(); }
+    if (action === 'noop') { setSteps((s) => moveStep(s, one, kind)); return Promise.resolve(true); }
     /* applied here at once: the next step can be taken now, its write queued after this one's */
     void run(ops, kind, undefined, false, one).then(drop);
-    return Promise.resolve();
+    return Promise.resolve(true);
   }, [run, runOutside, setSteps]);
   /* undo, redo and the history's jumps one at a time: the next step is looked for once the last one is taken */
   const turn = useRef(inTurn());
@@ -263,7 +263,9 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
       const order: Array<[Step, 'undo' | 'redo']> = [];
       while (d.length > done && d.length) { const one = d[d.length - 1]!; order.push([one, 'undo']); u = [...u, one]; d = d.slice(0, -1); }
       while (d.length < done && u.length) { const one = u[u.length - 1]!; order.push([one, 'redo']); d = [...d, one]; u = u.slice(0, -1); }
-      for (const [one, kind] of order) await step(one, kind);
+      for (const [one, kind] of order) {
+        if (!(await step(one, kind))) break;
+      }
     });
   }, [step]);
   /** `outside`: another file this edit changed too, made already; one undo takes both back (see Step). */

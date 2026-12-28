@@ -108,7 +108,16 @@ Suppose a 4-shot video reuses an existing valid intro clip (`sh01`), renders `sh
    node skills/framino-launch/launch.mjs plan ./mixed-shots.json --budget-cents 200 --auto-motion --overrides ./overrides.json > ./route-plan.json
    ```
    `budget` selects motion automatically and `plan` does not, so pass `--auto-motion` to both. Otherwise the saved plan is not the plan the person just priced. Both `budget` and `plan` accept either a JSON array `[...]` or `{ "shots": [...] }`. Paid generative shots must pin `generation_prompt`, `provider`, `model`, and `resolution` in the input so `prepare-paid` matches the approved route verbatim (unpinned paid routes fail closed with `request-plan-mismatch`). Notice that `sh03` is `route: "blocked"` with `reason: "approval-required"`, while `planHash` and `reservedCents: 120` are computed deterministically. Put any reused asset on the shot itself (`existingAsset` or `asset`). `budget` does not read a campaign manifest; pass `--manifest` to `plan` when the asset lives only there.
-2. **Get explicit user approval** bound to that exact `planHash`, budget cap (`maxBudgetCents: 200`), and approved `script` + `storyboard` in `production/manifest.json`. Serialize it as `./approval.json` (`state`, `planHash`, `budgetCents`, `reservedCents`, `maxBudgetCents`, `providerConfirmation`, `approvedBy`, `approvedAt`). Do not invent `sessionId`. The next step's `--confirm-spend` binds the spend to that process.
+2. **Get explicit user approval** bound to that exact `planHash`, budget cap (`maxBudgetCents: 200`), and approved `script` + `storyboard` in `production/manifest.json`. Serialize it as `./approval.json` (`state`, `planHash`, `budgetCents`, `reservedCents`, `maxBudgetCents`, `providerConfirmation`, `approvedBy`, `approvedAt`). Do not invent `sessionId`. The next step's `--confirm-spend` binds the spend to that process. When recording an initial plan or replacing a prior plan already bound in `manifest.routing.plan_hash`, record the approved plan in the manifest before preflighting (otherwise `prepare-paid` fails closed with `approval-plan-mismatch`):
+   ```sh
+   node --input-type=module -e "
+     import { readFileSync } from 'node:fs';
+     import { recordPlanApprovalInManifest } from './skills/framino-launch/ledger-bridge.mjs';
+     const plan = JSON.parse(readFileSync('./route-plan.json', 'utf8'));
+     const approval = JSON.parse(readFileSync('./approval.json', 'utf8'));
+     await recordPlanApprovalInManifest('./my-campaign', plan, approval);
+   "
+   ```
 3. **Always run crash recovery before invoking any paid command:**
    ```sh
    node skills/framino-launch/launch.mjs recover ./my-campaign --dry-run

@@ -57,5 +57,8 @@ test('all 5 Studio locales cover every motionKit, catalog, and brand control key
     }
     assert.ok(dict.history?.stepMotion && dict.history.stepMotion.trim().length > 0, `${code} missing history.stepMotion`);
     assert.ok(dict.history?.stepBrand && dict.history.stepBrand.trim().length > 0, `${code} missing history.stepBrand`);
+    assert.ok(dict.project?.filmMissing && dict.project.filmMissing.trim().length > 0, `${code} missing project.filmMissing`);
+    assert.ok(dict.project?.filmUnreadable && dict.project.filmUnreadable.trim().length > 0, `${code} missing project.filmUnreadable`);
+    assert.ok(dict.project?.editSaveFailed && dict.project.editSaveFailed.trim().length > 0, `${code} missing project.editSaveFailed`);
   }
 });

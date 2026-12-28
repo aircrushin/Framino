@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyOps, EditError } from '../../../server/ops.mjs';
 import type { Film, Op } from '../api';
-import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps.ts';
+import { en } from '../i18n/en.ts';
+import { zhCN } from '../i18n/zh-CN.ts';
+import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, stepAction, type Steps } from './steps.ts';
 import { inverse } from './undo.ts';
 
 /* The edit history as the editor keeps it (use-film): ⌘Z pressed again and again goes back step by step and stops at
@@ -117,23 +119,53 @@ test('two undos pressed at once: the second looks for its step once the first is
   assert.deepEqual(order, ['failed', 'next']);
 });
 
-test('use-film refusal and rollback helpers never return null so callers only clear pending state after confirmed persistence', () => {
-  assert.equal(brokenEditReason(null, null), null);
-  assert.equal(brokenEditReason('missing', 'film.html is missing'), 'film.html is missing');
-  assert.equal(brokenEditReason('rev-broken', null), 'film.html cannot be read');
+test('use-film refusal and rollback helpers localize messages and never return null on failure', () => {
+  const lookupFrom = (dict: typeof en) => (key: string) => {
+    const [section, field] = key.split('.') as ['project', keyof typeof en.project];
+    return dict[section]?.[field] ?? key;
+  };
+  const tEn = lookupFrom(en);
+  const tZh = lookupFrom(zhCN);
+
+  assert.equal(brokenEditReason(null, tEn), null);
+  assert.equal(brokenEditReason({ rev: 'missing', missing: true }, tEn), en.project.filmMissing);
+  assert.equal(brokenEditReason({ rev: 'missing', missing: true }, tZh), zhCN.project.filmMissing);
+  assert.equal(brokenEditReason({ rev: 'rev-broken', missing: false, detail: 'parse error line 4' }, tEn), 'parse error line 4');
+  assert.equal(brokenEditReason({ rev: 'rev-broken', missing: false }, tEn), en.project.filmUnreadable);
+  assert.equal(brokenEditReason({ rev: 'rev-broken', missing: false }, tZh), zhCN.project.filmUnreadable);
 
   // When a write fails and recovery sees a broken film, callers still get a non-null error string
   // while banner error duplication is suppressed.
-  assert.deepEqual(editRollbackResult('disk write refused', 'broken'), {
+  assert.deepEqual(editRollbackResult('disk write refused', 'broken', tEn), {
     error: 'disk write refused',
     setBannerError: false,
   });
-  assert.deepEqual(editRollbackResult('', 'broken'), {
-    error: 'Edit could not be saved.',
+  assert.deepEqual(editRollbackResult('', 'broken', tEn), {
+    error: en.project.editSaveFailed,
     setBannerError: false,
   });
-  assert.deepEqual(editRollbackResult('conflict', 'current'), {
+  assert.deepEqual(editRollbackResult('', 'broken', tZh), {
+    error: zhCN.project.editSaveFailed,
+    setBannerError: false,
+  });
+  assert.deepEqual(editRollbackResult('conflict', 'current', tEn), {
     error: 'conflict',
     setBannerError: true,
   });
+});
+
+test('stepAction allows pure outside-file undo/redo while film.html is broken and blocks film-touching steps', () => {
+  // Pure outside-file step (e.g. caption/subtitle file edit with no film.html ops) stays undoable/redoable.
+  assert.equal(stepAction(true, 0, true), 'outside-only');
+  assert.equal(stepAction(true, 0, false), 'outside-only');
+
+  // Any step that touches film.html is blocked while film.html is broken/missing.
+  assert.equal(stepAction(true, 1, true), 'blocked');
+  assert.equal(stepAction(false, 2, true), 'blocked');
+  assert.equal(stepAction(false, 0, true), 'blocked');
+
+  // Healthy film dispatches combined, film-only, and noop steps normally.
+  assert.equal(stepAction(true, 1, false), 'outside-and-film');
+  assert.equal(stepAction(false, 1, false), 'film-only');
+  assert.equal(stepAction(false, 0, false), 'noop');
 });

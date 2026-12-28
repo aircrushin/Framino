@@ -754,8 +754,6 @@ export function publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoste
     movedMp4 = true;
     fsOps.renameSync(tmpPoster, outPoster);
     movedPoster = true;
-    if (backedUpMp4) fsOps.rmSync(backupMp4, { force: true });
-    if (backedUpPoster) fsOps.rmSync(backupPoster, { force: true });
   } catch (err) {
     if (movedPoster) {
       try { fsOps.rmSync(outPoster, { force: true }); } catch { /* best-effort rollback */ }
@@ -772,6 +770,13 @@ export function publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoste
     try { fsOps.rmSync(tmpMp4, { force: true }); } catch { /* best-effort cleanup */ }
     try { fsOps.rmSync(tmpPoster, { force: true }); } catch { /* best-effort cleanup */ }
     throw err;
+  }
+  // Both published files are committed; clean up backups best-effort so cleanup failures never roll back or delete new outputs.
+  if (backedUpMp4) {
+    try { fsOps.rmSync(backupMp4, { force: true }); } catch { /* best-effort backup cleanup */ }
+  }
+  if (backedUpPoster) {
+    try { fsOps.rmSync(backupPoster, { force: true }); } catch { /* best-effort backup cleanup */ }
   }
 }
 

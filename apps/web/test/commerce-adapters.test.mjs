@@ -1657,4 +1657,29 @@ test('Round-2 Minor 4 & 5: email fetch timeout/network errors map to HTTP 502 Em
   publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoster });
   assert.equal(readFileSync(outMp4, 'utf8'), 'new-mp4');
   assert.equal(readFileSync(outPoster, 'utf8'), 'new-poster');
+
+  // Round-3 Minor 3: backup cleanup failure after both renames succeed never rolls back or deletes published outputs.
+  writeFileSync(tmpMp4, 'v2-mp4');
+  writeFileSync(tmpPoster, 'v2-poster');
+  let rmCalls = 0;
+  publishMediaPairAtomically({
+    tmpMp4,
+    tmpPoster,
+    outMp4,
+    outPoster,
+    fsOps: {
+      existsSync,
+      renameSync,
+      rmSync(target, opts) {
+        rmCalls += 1;
+        if (String(target).endsWith('-poster.jpg.' + process.pid + '.bak')) {
+          throw new Error('EBUSY: backup poster cleanup locked');
+        }
+        return rmSync(target, opts);
+      },
+    },
+  });
+  assert.equal(rmCalls, 2, 'both backup cleanups should be attempted after publish');
+  assert.equal(readFileSync(outMp4, 'utf8'), 'v2-mp4', 'newly published MP4 must remain intact when backup cleanup throws');
+  assert.equal(readFileSync(outPoster, 'utf8'), 'v2-poster', 'newly published poster must remain intact when backup cleanup throws');
 });

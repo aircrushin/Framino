@@ -152,6 +152,16 @@ When a project includes shots that genuinely require generative video:
    }
    ```
    Do not put `sessionId` in the file. `--confirm-spend` binds the confirmation to the process that is about to preflight; a saved file does not carry it.
+   When recording an initial plan approval or replacing a previously approved plan bound in `production/manifest.json` (`manifest.routing.plan_hash`), persist the newly approved plan into the manifest before running `prepare-paid` (otherwise preflight fails closed with `approval-plan-mismatch`):
+   ```sh
+   node --input-type=module -e "
+     import { readFileSync } from 'node:fs';
+     import { recordPlanApprovalInManifest } from './skills/framino-launch/ledger-bridge.mjs';
+     const plan = JSON.parse(readFileSync('./route-plan.json', 'utf8'));
+     const approval = JSON.parse(readFileSync('./approval.json', 'utf8'));
+     await recordPlanApprovalInManifest('./my-project', plan, approval);
+   "
+   ```
 3. **Recover before every paid run:**
    ```sh
    node skills/framino-launch/launch.mjs recover ./my-project --dry-run

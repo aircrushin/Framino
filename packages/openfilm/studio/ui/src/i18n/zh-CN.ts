@@ -884,6 +884,8 @@ export const zhCN: Words = {
     filmEmptyHint: '把媒体拖到时间轴上开始制作影片，或让智能体帮你做一部。',
     filmMissing: 'film.html 不见了——可能正在被重写。它会自己回来；如果没有，可以从“版本历史”或智能体这一轮之前的状态恢复。',
     filmBroken: '目前无法读取 film.html，因此 Studio 显示的是影片上一次的样子；修复之前，这里的编辑无法保存：',
+    filmUnreadable: '无法读取 film.html。',
+    editSaveFailed: '无法保存此次编辑。',
     filmNotReady: '视频尚未就绪',
     filmCannotExport: '影片无法绘制，因此无法导出：',
     untitled: '未命名',

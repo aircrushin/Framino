@@ -885,6 +885,8 @@ export const en = {
     filmEmptyHint: 'Drag media onto the timeline to start your film, or ask your agent to make one.',
     filmMissing: 'film.html is missing — it may be being rewritten. It comes back on its own; if not, restore it from History or from before the agent’s turn.',
     filmBroken: 'film.html can’t be read right now, so Studio shows the film as it last was, and edits here can’t be saved until it’s fixed:',
+    filmUnreadable: 'film.html cannot be read.',
+    editSaveFailed: 'Edit could not be saved.',
     filmNotReady: 'The video isn’t ready yet',
     filmCannotExport: 'The film can’t be exported while it can’t be drawn:',
     untitled: 'Untitled',

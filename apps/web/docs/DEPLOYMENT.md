@@ -158,8 +158,12 @@ First load and export `FRAMINO_LICENSE_PRIVATE_KEY_B64` from your secrets manage
 
 ```bash
 # Run from the repository root
-# Example: export the base64 Ed25519 private key from your secrets manager (never commit to Git)
-export FRAMINO_LICENSE_PRIVATE_KEY_B64="$(<load-from-secrets-manager>)"
+# Option 1: load from your secrets manager (example: AWS Secrets Manager):
+# export FRAMINO_LICENSE_PRIVATE_KEY_B64="$(aws secretsmanager get-secret-value --secret-id framino/license-private-key-b64 --query SecretString --output text)"
+#
+# Option 2: read silently into the current shell without recording the secret in shell history:
+read -rsp "FRAMINO_LICENSE_PRIVATE_KEY_B64: " FRAMINO_LICENSE_PRIVATE_KEY_B64 && printf '\n'
+export FRAMINO_LICENSE_PRIVATE_KEY_B64
 
 node skills/framino-launch/package-release.mjs \
   /var/lib/framino-private-releases/launch-kit/1.0.0 \
