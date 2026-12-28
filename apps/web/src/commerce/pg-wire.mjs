@@ -52,6 +52,34 @@ export function parsePostgresUrl(connectionString, options = {}) {
   return { host, port, database, user, password, sslMode };
 }
 
+/**
+ * Build Node TLS connection options for PostgreSQL SSL upgrade.
+ * - For hostnames: passes `servername` (SNI + identity check).
+ * - For IP literals: omits SNI `servername` (RFC 6066) and sets `host` so `verify-full` checks the IP SAN
+ *   instead of falling back to `'localhost'`.
+ * - For `verify-ca`: verifies certificate chain against CA while skipping hostname/IP identity match.
+ * @param {{ host: string, sslMode: string }} cfg
+ * @param {net.Socket} socket
+ * @returns {tls.ConnectionOptions}
+ */
+export function buildPgTlsOptions(cfg, socket) {
+  const verifyCert = cfg.sslMode === 'verify-ca' || cfg.sslMode === 'verify-full';
+  /** @type {tls.ConnectionOptions} */
+  const tlsOpts = {
+    socket,
+    rejectUnauthorized: verifyCert,
+  };
+  if (net.isIP(cfg.host) === 0) {
+    tlsOpts.servername = cfg.host;
+  } else {
+    tlsOpts.host = cfg.host;
+  }
+  if (cfg.sslMode === 'verify-ca') {
+    tlsOpts.checkServerIdentity = () => undefined;
+  }
+  return tlsOpts;
+}
+
 /** @param {string} type @param {Buffer} payload */
 function frameMessage(type, payload) {
   const out = Buffer.alloc(1 + 4 + payload.length);
@@ -309,18 +337,7 @@ export class PgWireClient {
         });
         if (this.fatalError) throw this.fatalError;
         if (replyByte === 0x53) { // 'S'
-          const verifyCert = this.cfg.sslMode === 'verify-ca' || this.cfg.sslMode === 'verify-full';
-          /** @type {tls.ConnectionOptions} */
-          const tlsOpts = {
-            socket: rawSock,
-            rejectUnauthorized: verifyCert,
-          };
-          if (net.isIP(this.cfg.host) === 0) {
-            tlsOpts.servername = this.cfg.host;
-          }
-          if (this.cfg.sslMode === 'verify-ca') {
-            tlsOpts.checkServerIdentity = () => undefined;
-          }
+          const tlsOpts = buildPgTlsOptions(this.cfg, rawSock);
           sock = await new Promise((resolve, reject) => {
             const tlsSock = tls.connect(tlsOpts);
             this.connectingSocket = tlsSock;
@@ -465,13 +482,22 @@ export class PgWireClient {
 
   /**
    * Internal unqueued parameterized SQL execution (caller must hold `this.queue`).
+   * When `pinnedSocket` is supplied (inside an active transaction), automatic reconnect is forbidden
+   * so statements can never run on a fresh connection outside the original `BEGIN`.
    * @param {string} sql
    * @param {unknown[]} [params]
+   * @param {net.Socket | tls.TLSSocket | null} [pinnedSocket]
    * @returns {Promise<PgQueryResult>}
    */
-  async #runQuery(sql, params = []) {
-    await this.#connect();
-    const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
+  async #runQuery(sql, params = [], pinnedSocket = null) {
+    if (pinnedSocket) {
+      if (this.socket !== pinnedSocket || pinnedSocket.destroyed || this.fatalError) {
+        throw this.fatalError ?? new Error('PostgreSQL connection lost during active transaction.');
+      }
+    } else {
+      await this.#connect();
+    }
+    const sock = /** @type {net.Socket | tls.TLSSocket} */ (pinnedSocket ?? this.socket);
 
     // Parse message: empty statement name + SQL + 0 param types
     const parsePayload = Buffer.concat([Buffer.from([0]), Buffer.from(sql, 'utf8'), Buffer.from([0, 0, 0])]);
@@ -533,10 +559,16 @@ export class PgWireClient {
     return { rows, rowCount: rowCount || rows.length };
   }
 
-  /** @param {string} sql */
-  async #runExec(sql) {
-    await this.#connect();
-    const sock = /** @type {net.Socket | tls.TLSSocket} */ (this.socket);
+  /** @param {string} sql @param {net.Socket | tls.TLSSocket | null} [pinnedSocket] */
+  async #runExec(sql, pinnedSocket = null) {
+    if (pinnedSocket) {
+      if (this.socket !== pinnedSocket || pinnedSocket.destroyed || this.fatalError) {
+        throw this.fatalError ?? new Error('PostgreSQL connection lost during active transaction.');
+      }
+    } else {
+      await this.#connect();
+    }
+    const sock = /** @type {net.Socket | tls.TLSSocket} */ (pinnedSocket ?? this.socket);
     sock.write(frameMessage('Q', Buffer.concat([Buffer.from(sql, 'utf8'), Buffer.from([0])])));
     /** @type {Error | null} */
     let queryErr = null;
@@ -581,20 +613,26 @@ export class PgWireClient {
   transaction(fn) {
     const run = async () => {
       await this.#runQuery('BEGIN');
+      const txSocket = this.socket;
+      if (!txSocket || txSocket.destroyed || this.fatalError) {
+        throw this.fatalError ?? new Error('PostgreSQL connection lost while starting transaction.');
+      }
       /** @type {PgQueryExecutor} */
       const tx = {
-        query: (sql, params = []) => this.#runQuery(sql, params),
-        exec: (sql) => this.#runExec(sql),
+        query: (sql, params = []) => this.#runQuery(sql, params, txSocket),
+        exec: (sql) => this.#runExec(sql, txSocket),
       };
       try {
         const out = await fn(tx);
-        await this.#runQuery('COMMIT');
+        await this.#runQuery('COMMIT', [], txSocket);
         return out;
       } catch (err) {
-        try {
-          await this.#runQuery('ROLLBACK');
-        } catch {
-          // Ignore rollback error on broken socket.
+        if (this.socket === txSocket && !txSocket.destroyed && !this.fatalError) {
+          try {
+            await this.#runQuery('ROLLBACK', [], txSocket);
+          } catch {
+            // Ignore rollback error on broken socket.
+          }
         }
         throw err;
       }

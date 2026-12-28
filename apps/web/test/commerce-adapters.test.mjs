@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, pbkdf2Sync, randomBytes, sign as cryptoSign } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import net from 'node:net';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -13,8 +13,9 @@ import { loadConfig } from '../src/config.mjs';
 import { createWebApp } from '../src/app.mjs';
 import { CommerceStore } from '../src/commerce/store.mjs';
 import { PostgresCommerceStore } from '../src/commerce/postgres-store.mjs';
-import { parsePostgresUrl, PgWireClient } from '../src/commerce/pg-wire.mjs';
-import { createEmailSender, MemoryEmailSender } from '../src/commerce/email-adapter.mjs';
+import { buildPgTlsOptions, parsePostgresUrl, PgWireClient } from '../src/commerce/pg-wire.mjs';
+import { createEmailSender, EmailDeliveryError, MemoryEmailSender } from '../src/commerce/email-adapter.mjs';
+import { publishMediaPairAtomically } from '../scripts/render-showcase.mjs';
 import { createArtifactStorage, presignAwsV4GetUrl, signAwsV4Headers } from '../src/commerce/artifact-storage.mjs';
 import { createSignedDownloadGrant, fulfillSignedDownload } from '../src/commerce/distribution.mjs';
 import { handlePaymentWebhook, startCheckout, verifyOfflineLicense } from '../src/commerce/entitlements.mjs';
@@ -1458,4 +1459,202 @@ test('CR-13/CR-14/Item13/CR-7/CR-4: atomic OTP consumption, atomic challenge lim
   } finally {
     await new Promise((resolve) => srv.close(resolve));
   }
+});
+
+test('Round-2 Major 1 & 2: PgWireClient preserves IP identity check in verify-full and never auto-reconnects mid-transaction', async () => {
+  // 1. buildPgTlsOptions sets `host` (not `servername`) for IP literals and preserves identity check in verify-full.
+  const dummySock = new net.Socket();
+  try {
+    const ipv4Full = buildPgTlsOptions({ host: '127.0.0.1', sslMode: 'verify-full' }, dummySock);
+    assert.equal(ipv4Full.servername, undefined);
+    assert.equal(ipv4Full.host, '127.0.0.1');
+    assert.equal(ipv4Full.rejectUnauthorized, true);
+    assert.equal(ipv4Full.checkServerIdentity, undefined);
+
+    const ipv6Full = buildPgTlsOptions({ host: '::1', sslMode: 'verify-full' }, dummySock);
+    assert.equal(ipv6Full.servername, undefined);
+    assert.equal(ipv6Full.host, '::1');
+    assert.equal(ipv6Full.rejectUnauthorized, true);
+
+    const hostFull = buildPgTlsOptions({ host: 'db.example.com', sslMode: 'verify-full' }, dummySock);
+    assert.equal(hostFull.servername, 'db.example.com');
+    assert.equal(hostFull.host, undefined);
+    assert.equal(hostFull.rejectUnauthorized, true);
+
+    const ipv4Ca = buildPgTlsOptions({ host: '127.0.0.1', sslMode: 'verify-ca' }, dummySock);
+    assert.equal(ipv4Ca.rejectUnauthorized, true);
+    assert.equal(typeof ipv4Ca.checkServerIdentity, 'function');
+  } finally {
+    dummySock.destroy();
+  }
+
+  // 2. Active transaction fails closed on disconnect without reconnecting on COMMIT or subsequent statements.
+  /** @param {string} type @param {Buffer} payload */
+  const frame = (type, payload) => {
+    const b = Buffer.alloc(5 + payload.length);
+    b.write(type, 0, 1, 'ascii');
+    b.writeInt32BE(4 + payload.length, 1);
+    payload.copy(b, 5);
+    return b;
+  };
+  const authOk = () => {
+    const p = Buffer.alloc(4);
+    p.writeInt32BE(0, 0);
+    return frame('R', p);
+  };
+  const ready = () => frame('Z', Buffer.from('I', 'ascii'));
+
+  let connections = 0;
+  /** @type {string[]} */
+  const seenSql = [];
+  /** @type {Set<net.Socket>} */
+  const sockets = new Set();
+  const txServer = net.createServer((sock) => {
+    sockets.add(sock);
+    sock.on('error', () => {});
+    sock.on('close', () => sockets.delete(sock));
+    connections += 1;
+    let buf = Buffer.alloc(0);
+    let started = false;
+    let pendingSql = '';
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!started) {
+        if (buf.length < 4) return;
+        const len = buf.readInt32BE(0);
+        if (buf.length < len) return;
+        buf = buf.subarray(len);
+        started = true;
+        sock.write(Buffer.concat([authOk(), ready()]));
+      }
+      while (buf.length >= 5) {
+        const type = String.fromCharCode(buf[0]);
+        const len = buf.readInt32BE(1);
+        if (buf.length < 1 + len) break;
+        const payload = buf.subarray(5, 1 + len);
+        buf = buf.subarray(1 + len);
+        if (type === 'P') {
+          const stmtEnd = payload.indexOf(0);
+          const sqlEnd = payload.indexOf(0, stmtEnd + 1);
+          pendingSql = payload.subarray(stmtEnd + 1, sqlEnd).toString('utf8');
+          sock.write(frame('1', Buffer.alloc(0)));
+        } else if (type === 'B') {
+          sock.write(frame('2', Buffer.alloc(0)));
+        } else if (type === 'E') {
+          seenSql.push(pendingSql);
+          if (pendingSql === 'DROP_HERE') {
+            sock.destroy();
+            return;
+          }
+          sock.write(frame('C', Buffer.from('OK 1\0', 'utf8')));
+        } else if (type === 'S') {
+          sock.write(ready());
+        } else if (type === 'X') {
+          sock.end();
+        }
+      }
+    });
+  });
+  await new Promise((resolve) => txServer.listen(0, '127.0.0.1', resolve));
+  const addr = /** @type {import('node:net').AddressInfo} */ (txServer.address());
+  const client = new PgWireClient(`postgresql://u:p@127.0.0.1:${addr.port}/framino?sslmode=disable`, { connectTimeoutMs: 1000 });
+  try {
+    // Even if user code catches the mid-tx error and lets the callback return, COMMIT MUST fail without reconnecting.
+    await assert.rejects(() => client.transaction(async (tx) => {
+      await tx.query('INSERT_STEP_1');
+      await assert.rejects(() => tx.query('DROP_HERE'), /closed/i);
+      await assert.rejects(() => tx.query('INSERT_STEP_2'), /closed|lost/i);
+    }), /closed|lost/i);
+    assert.equal(connections, 1, 'transaction must never auto-reconnect after mid-tx disconnect');
+    assert.equal(seenSql.includes('COMMIT'), false, 'COMMIT must never execute on a new connection');
+    assert.equal(seenSql.includes('INSERT_STEP_2'), false, 'subsequent tx query must not reconnect');
+
+    // A subsequent standalone query outside the failed transaction reconnects cleanly.
+    await client.query('SELECT_AFTER_TX');
+    assert.equal(connections, 2);
+    assert.ok(seenSql.includes('SELECT_AFTER_TX'));
+  } finally {
+    await client.close();
+    for (const s of sockets) s.destroy();
+    await new Promise((resolve) => txServer.close(resolve));
+  }
+});
+
+test('Round-2 Minor 4 & 5: email fetch timeout/network errors map to HTTP 502 EmailDeliveryError and showcase publish rolls back on partial failure', async (t) => {
+  const timeoutErr = Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+  const netErr = new TypeError('fetch failed: redirect disallowed');
+  const payload = { to: 'buyer@example.com', code: '123456', challengeId: 'chl_err', expiresInSeconds: 600, publicUrl: 'https://framino.dev' };
+
+  for (const [env, err] of /** @type {Array<[Record<string, string>, Error]>} */ ([
+    [{ FRAMINO_EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_k', FRAMINO_EMAIL_FROM: 'a@b.dev' }, timeoutErr],
+    [{ FRAMINO_EMAIL_PROVIDER: 'postmark', POSTMARK_SERVER_TOKEN: 'pm_k', FRAMINO_EMAIL_FROM: 'a@b.dev' }, netErr],
+    [{ FRAMINO_EMAIL_PROVIDER: 'webhook', FRAMINO_EMAIL_WEBHOOK_URL: 'https://mail.invalid/send', FRAMINO_EMAIL_FROM: 'a@b.dev' }, timeoutErr],
+  ])) {
+    const sender = createEmailSender(loadConfig(env), { fetchImpl: async () => { throw err; } });
+    await assert.rejects(
+      () => sender.sendAuthCode(payload),
+      (/** @type {any} */ e) => e instanceof EmailDeliveryError && e.statusCode === 502 && e.code === 'email_delivery_failed',
+    );
+  }
+
+  // Through HTTP /api/auth/request-code, a fetch rejection returns 502 (not 400) and burns the challenge.
+  const store = new CommerceStore({ memoryOnly: true });
+  const app = createWebApp({
+    config: loadConfig({ PORT: '0', FRAMINO_EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_k' }),
+    store,
+    fetchImpl: async () => { throw timeoutErr; },
+  });
+  const srv = createHttpServer((req, res) => { void app.handler(req, res); });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const addr = /** @type {import('node:net').AddressInfo} */ (srv.address());
+  const res = await fetch(`http://127.0.0.1:${addr.port}/api/auth/request-code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'timeout@example.com' }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).code, 'email_delivery_failed');
+  const storedChallenges = Object.values(store.state.authChallenges);
+  assert.equal(storedChallenges.length, 1);
+  assert.equal(storedChallenges[0].used, true);
+
+  // Minor 5: publishMediaPairAtomically restores prior MP4 and poster when the second rename fails.
+  const mediaRoot = mkdtempSync(join(tmpdir(), 'framino-media-pair-'));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const outMp4 = join(mediaRoot, 'slot.mp4');
+  const outPoster = join(mediaRoot, 'slot-poster.jpg');
+  const tmpMp4 = join(mediaRoot, '.slot.tmp.mp4');
+  const tmpPoster = join(mediaRoot, '.slot.tmp-poster.jpg');
+  writeFileSync(outMp4, 'old-mp4');
+  writeFileSync(outPoster, 'old-poster');
+  writeFileSync(tmpMp4, 'new-mp4');
+  writeFileSync(tmpPoster, 'new-poster');
+
+  assert.throws(() => publishMediaPairAtomically({
+    tmpMp4,
+    tmpPoster,
+    outMp4,
+    outPoster,
+    fsOps: {
+      existsSync,
+      rmSync,
+      renameSync(src, dst) {
+        if (src === tmpPoster && dst === outPoster) throw new Error('Simulated poster rename failure');
+        return renameSync(src, dst);
+      },
+    },
+  }), /Simulated poster rename failure/);
+
+  assert.equal(readFileSync(outMp4, 'utf8'), 'old-mp4', 'prior MP4 must be restored on poster rename failure');
+  assert.equal(readFileSync(outPoster, 'utf8'), 'old-poster', 'prior poster must be restored on poster rename failure');
+  assert.equal(existsSync(tmpMp4), false);
+  assert.equal(existsSync(tmpPoster), false);
+
+  // Happy path publishes both files cleanly.
+  writeFileSync(tmpMp4, 'new-mp4');
+  writeFileSync(tmpPoster, 'new-poster');
+  publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoster });
+  assert.equal(readFileSync(outMp4, 'utf8'), 'new-mp4');
+  assert.equal(readFileSync(outPoster, 'utf8'), 'new-poster');
 });

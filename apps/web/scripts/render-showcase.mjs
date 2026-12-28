@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { APP_ROOT, REPO_ROOT } from '../src/config.mjs';
 import { normalizeScene, renderPage, VIEWPORTS } from '../../../skills/framino-launch/motion.mjs';
@@ -712,9 +713,8 @@ function renderSpec(spec, workRoot) {
       throw new Error(`ffprobe verification failed for ${spec.id}: ${JSON.stringify(verified)}`);
     }
 
-    // Atomically publish verified MP4 and poster into MEDIA_DIR only after all checks pass.
-    renameSync(tmpMp4, outMp4);
-    renameSync(tmpPoster, outPoster);
+    // Atomically publish verified MP4 and poster into MEDIA_DIR with backup & rollback on failure.
+    publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoster });
     return { slot: spec.slot, id: spec.id, aspectRatio: spec.aspectRatio, mediaFile: `${spec.id}.mp4`, posterFile: `${spec.id}-poster.jpg`, verified };
   } catch (err) {
     rmSync(tmpMp4, { force: true });
@@ -723,26 +723,80 @@ function renderSpec(spec, workRoot) {
   }
 }
 
-const selectedSlots = values.slots
-  ? new Set(values.slots.split(',').map((s) => Number(s.trim())).filter(Number.isInteger))
-  : null;
-
-const specs = buildSpecs().filter((s) => !selectedSlots || selectedSlots.has(s.slot));
-const workRoot = mkdtempSync(join(tmpdir(), 'framino-showcase-render-'));
-
-try {
-  const report = [];
-  for (const spec of specs) {
-    console.error(`[render-showcase] Rendering slot ${String(spec.slot).padStart(2, '0')} (${spec.id}, ${spec.aspectRatio})...`);
-    const res = renderSpec(spec, workRoot);
-    console.error(`[render-showcase] Verified ${res.mediaFile}: ${res.verified.width}x${res.verified.height} ${res.verified.codec} ${res.verified.fps}fps ${res.verified.durationSec}s ${res.verified.bytes}B sha256=${res.verified.sha256.slice(0, 12)}`);
-    report.push(res);
-  }
-  console.log(JSON.stringify(report, null, 2));
-} finally {
+/**
+ * Publish a staged MP4 and poster pair together, backing up any existing files first and restoring
+ * both backups if either rename fails so MEDIA_DIR never ends up with a mismatched MP4/poster pair.
+ * @param {{
+ *   tmpMp4: string,
+ *   tmpPoster: string,
+ *   outMp4: string,
+ *   outPoster: string,
+ *   fsOps?: { existsSync: typeof existsSync, renameSync: typeof renameSync, rmSync: typeof rmSync },
+ * }} params
+ */
+export function publishMediaPairAtomically({ tmpMp4, tmpPoster, outMp4, outPoster, fsOps = { existsSync, renameSync, rmSync } }) {
+  const backupMp4 = `${outMp4}.${process.pid}.bak`;
+  const backupPoster = `${outPoster}.${process.pid}.bak`;
+  let backedUpMp4 = false;
+  let backedUpPoster = false;
+  let movedMp4 = false;
+  let movedPoster = false;
   try {
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
-  } catch {
-    // Ignore transient Windows handle lock on temp render directory.
+    if (fsOps.existsSync(outMp4)) {
+      fsOps.renameSync(outMp4, backupMp4);
+      backedUpMp4 = true;
+    }
+    if (fsOps.existsSync(outPoster)) {
+      fsOps.renameSync(outPoster, backupPoster);
+      backedUpPoster = true;
+    }
+    fsOps.renameSync(tmpMp4, outMp4);
+    movedMp4 = true;
+    fsOps.renameSync(tmpPoster, outPoster);
+    movedPoster = true;
+    if (backedUpMp4) fsOps.rmSync(backupMp4, { force: true });
+    if (backedUpPoster) fsOps.rmSync(backupPoster, { force: true });
+  } catch (err) {
+    if (movedPoster) {
+      try { fsOps.rmSync(outPoster, { force: true }); } catch { /* best-effort rollback */ }
+    }
+    if (movedMp4) {
+      try { fsOps.rmSync(outMp4, { force: true }); } catch { /* best-effort rollback */ }
+    }
+    if (backedUpMp4 && fsOps.existsSync(backupMp4)) {
+      try { fsOps.renameSync(backupMp4, outMp4); } catch { /* best-effort rollback */ }
+    }
+    if (backedUpPoster && fsOps.existsSync(backupPoster)) {
+      try { fsOps.renameSync(backupPoster, outPoster); } catch { /* best-effort rollback */ }
+    }
+    try { fsOps.rmSync(tmpMp4, { force: true }); } catch { /* best-effort cleanup */ }
+    try { fsOps.rmSync(tmpPoster, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const selectedSlots = values.slots
+    ? new Set(values.slots.split(',').map((s) => Number(s.trim())).filter(Number.isInteger))
+    : null;
+
+  const specs = buildSpecs().filter((s) => !selectedSlots || selectedSlots.has(s.slot));
+  const workRoot = mkdtempSync(join(tmpdir(), 'framino-showcase-render-'));
+
+  try {
+    const report = [];
+    for (const spec of specs) {
+      console.error(`[render-showcase] Rendering slot ${String(spec.slot).padStart(2, '0')} (${spec.id}, ${spec.aspectRatio})...`);
+      const res = renderSpec(spec, workRoot);
+      console.error(`[render-showcase] Verified ${res.mediaFile}: ${res.verified.width}x${res.verified.height} ${res.verified.codec} ${res.verified.fps}fps ${res.verified.durationSec}s ${res.verified.bytes}B sha256=${res.verified.sha256.slice(0, 12)}`);
+      report.push(res);
+    }
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    try {
+      rmSync(workRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+    } catch {
+      // Ignore transient Windows handle lock on temp render directory.
+    }
   }
 }

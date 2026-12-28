@@ -119,7 +119,7 @@ Suppose a 4-shot video reuses an existing valid intro clip (`sh01`), renders `sh
    node skills/framino-launch/launch.mjs prepare-paid ./my-campaign ./route-plan.json \
      --approval ./approval.json --confirm-spend --provider <connected-provider> --model <model>
    ```
-   Inspect `actions[]`: already-succeeded shots are marked `action: "skip"` (`chargeCents: 0`), preventing double charges. Only shots with `action: "dispatch"` proceed through `ledger.mjs` `beginCall` -> `openfilm get video` -> `succeedCall`/`failCall` -> `assets.mjs` `record()` -> `adapter.mjs` `assemble()`.
+   Inspect `actions[]`: already-succeeded shots are marked `action: "skip"` (`chargeCents: 0`), preventing double charges. Only shots with `action: "dispatch"` proceed through `ledger.mjs` `beginCall(root, { shot, take, provider, model, request, planHash: plan.planHash, estimatedCents: action.chargeCents })` -> `openfilm get video` -> `succeedCall`/`failCall` -> `assets.mjs` `record()` -> `adapter.mjs` `assemble()`.
 
 ---
 

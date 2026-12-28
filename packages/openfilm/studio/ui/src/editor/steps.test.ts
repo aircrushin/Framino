@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyOps, EditError } from '../../../server/ops.mjs';
 import type { Film, Op } from '../api';
-import { dropStep, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps.ts';
+import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps.ts';
 import { inverse } from './undo.ts';
 
 /* The edit history as the editor keeps it (use-film): ⌘Z pressed again and again goes back step by step and stops at
@@ -115,4 +115,25 @@ test('two undos pressed at once: the second looks for its step once the first is
   const order: string[] = [];
   await Promise.all([turn(() => { throw new Error('refused'); }).catch(() => order.push('failed')), turn(() => { order.push('next'); })]);
   assert.deepEqual(order, ['failed', 'next']);
+});
+
+test('use-film refusal and rollback helpers never return null so callers only clear pending state after confirmed persistence', () => {
+  assert.equal(brokenEditReason(null, null), null);
+  assert.equal(brokenEditReason('missing', 'film.html is missing'), 'film.html is missing');
+  assert.equal(brokenEditReason('rev-broken', null), 'film.html cannot be read');
+
+  // When a write fails and recovery sees a broken film, callers still get a non-null error string
+  // while banner error duplication is suppressed.
+  assert.deepEqual(editRollbackResult('disk write refused', 'broken'), {
+    error: 'disk write refused',
+    setBannerError: false,
+  });
+  assert.deepEqual(editRollbackResult('', 'broken'), {
+    error: 'Edit could not be saved.',
+    setBannerError: false,
+  });
+  assert.deepEqual(editRollbackResult('conflict', 'current'), {
+    error: 'conflict',
+    setBannerError: true,
+  });
 });

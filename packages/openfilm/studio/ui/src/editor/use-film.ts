@@ -16,7 +16,7 @@ import { applyOps, EditError } from '../../../server/ops.mjs';
 import { filmHead } from '../../../../src/film-doc.mjs';
 import { api, ApiError, projectEvents, type Film, type Op, type ProjectFilm } from '../api';
 import { inverse } from './undo';
-import { dropStep, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps';
+import { brokenEditReason, dropStep, editRollbackResult, inTurn, moveStep, nextStep, pushStep, type Steps } from './steps';
 
 export type FilmState = { value: Film; rev: string };
 
@@ -41,6 +41,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
   /** why film.html cannot be read now (null: it can) */
   const [broken, setBroken] = useState<string | null>(null);
   const brokenRev = useRef<string | null>(null);
+  const brokenReason = useRef<string | null>(null);
   /** edits applied here and not yet written */
   const pending = useRef(0);
   const [steps, setStepsState] = useState<Steps<Step>>({ done: [], undone: [] });
@@ -65,12 +66,14 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
     if (!accept()) return 'stale';
     read.current(latest);
     if (latest.filmMissing || !latest.doc || !latest.value) {
+      const whyBroken = latest.filmMissing ? 'film.html is missing' : latest.problems.join('\n') || 'film.html cannot be read';
       brokenRev.current = latest.rev;
-      setBroken(latest.filmMissing ? null : latest.problems.join('\n') || 'film.html cannot be read');
+      brokenReason.current = whyBroken;
+      setBroken(latest.filmMissing ? null : whyBroken);
       return 'broken';
     }
     if (!force && !brokenRev.current && latest.rev === ref.current?.rev) return 'current';
-    if (brokenRev.current) { brokenRev.current = null; setBroken(null); setError(null); }
+    if (brokenRev.current) { brokenRev.current = null; brokenReason.current = null; setBroken(null); setError(null); }
     const next = { value: latest.value, rev: latest.rev };
     ref.current = next;
     setState(next);
@@ -125,7 +128,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
       /* The stream's initial project snapshot comes after the watcher is attached. Catch a write between the
          first HTTP read and that attachment, and recheck when a temporarily missing file is reported. */
       else if (event.type === 'project') request();
-      else if (event.type === 'film-missing') { brokenRev.current ??= 'missing'; request(); }
+      else if (event.type === 'film-missing') { brokenRev.current ??= 'missing'; brokenReason.current ??= 'film.html is missing'; request(); }
     });
     const visible = () => { if (document.visibilityState === 'visible') request(); };
     document.addEventListener('visibilitychange', visible);
@@ -149,8 +152,9 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
     const current = ref.current;
     if (!current || !ops.length) return Promise.resolve(null);
     /* film.html cannot be read: the edit could not be written, and shown it would draw the picture again from the
-       broken file. Nothing changes; the note on the film already says why (`broken`) */
-    if (brokenRev.current) return Promise.resolve(null);
+       broken file. Return a non-null reason so callers never mistake a refused edit for persisted success. */
+    const blocked = brokenEditReason(brokenRev.current, brokenReason.current);
+    if (blocked) return Promise.resolve(blocked);
     let after: Film;
     try { after = applyOps(structuredClone(current.value), ops) as Film; }
     catch (e) {
@@ -182,14 +186,14 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
         }).catch(() => 'failed');
         if ((recovered === 'broken' || recovered === 'failed') && !pending.current) {
           /* the folder's film cannot be read: back to the film as it was before this edit (the note on the film says
-             why, so it is not said again) */
+             why, so banner error is not duplicated, while callers still receive the failure reason) */
           ref.current = current;
           setState(current);
           changed.current(current.value, 'server');
-          if (recovered === 'broken') return null;
         }
-        if (!quiet) setError(why);
-        return why;
+        const outcome = editRollbackResult(why, recovered);
+        if (!quiet && outcome.setBannerError) setError(outcome.error);
+        return outcome.error;
       }
       pending.current -= 1;
       const here = ref.current;
@@ -230,6 +234,7 @@ export function useFilm(projectId: string, initial: FilmState | null, onChange: 
      lists, as one of another file does, so the next undo takes the step before it and the history ends at the oldest.
      Resolves once the next step can be taken: at once for film.html alone, once written for another file. */
   const step = useCallback((one: Step, kind: 'undo' | 'redo'): Promise<void> => {
+    if (brokenRev.current) return Promise.resolve();
     const ops = kind === 'undo' ? one.undo : one.redo;
     const drop = (why: string | null) => { if (why) setSteps((s) => dropStep(s, one)); };
     if (one.outside && !ops.length) return runOutside(one, kind).then(() => {});

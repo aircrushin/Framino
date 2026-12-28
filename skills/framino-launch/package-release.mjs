@@ -14,6 +14,7 @@ import { privateDestination } from './kit-paths.mjs';
 
 const SAFE_SKU = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const SAFE_VERSION = /^\d+\.\d+\.\d+$/;
+export const MAX_RELEASE_TAR_BYTES = 50 * 1024 * 1024;
 const RESERVED_GENERATED_NAMES = new Set([
   'checksums.sha256',
   'checksums.sig',
@@ -50,11 +51,31 @@ export function computeKeyFingerprint(publicKeyPem) {
 }
 
 /**
+ * Compute the exact uncompressed POSIX ustar archive size (headers + 512-byte padded file payloads + 1024-byte EOF).
+ * @param {Array<{ name: string, content: Buffer }>} entries
+ * @returns {number}
+ */
+export function calculateDeterministicTarBytes(entries) {
+  let total = 1024;
+  for (const entry of entries) {
+    total += 512 + Math.ceil(entry.content.length / 512) * 512;
+  }
+  return total;
+}
+
+/**
  * Build a deterministic POSIX ustar .tar.gz buffer (sorted entries, fixed mtime=0, mode 0644).
+ * Rejects archives whose uncompressed tar payload exceeds MAX_RELEASE_TAR_BYTES before allocating.
  * @param {Array<{ name: string, content: Buffer }>} entries
  * @returns {Buffer}
  */
 export function createDeterministicTarGz(entries) {
+  const totalTarBytes = calculateDeterministicTarBytes(entries);
+  if (totalTarBytes > MAX_RELEASE_TAR_BYTES) {
+    throw new Error(
+      `Uncompressed release tar archive (${totalTarBytes} bytes) exceeds maximum allowed size (${MAX_RELEASE_TAR_BYTES} bytes).`,
+    );
+  }
   const sorted = [...entries].sort((a, b) => compareAscii(a.name, b.name));
   /** @type {Buffer[]} */
   const chunks = [];
@@ -209,7 +230,6 @@ export function packageStagedRelease({
   if (existsSync(join(outTarget, 'release.tar.gz')) || existsSync(join(outTarget, 'release.tar.gz.sig'))) {
     throw new Error('Output bundle directory already contains a packaged release; choose a fresh directory.');
   }
-  mkdirSync(outTarget, { recursive: true, mode: 0o700 });
 
   const tarGz = createDeterministicTarGz(
     validated.files.map((f) => ({ name: f.relPath, content: f.content })),
@@ -217,11 +237,12 @@ export function packageStagedRelease({
   const archiveSha256 = sha256Hex(tarGz);
   const signature = sign(null, tarGz, privateKey).toString('base64');
 
-  // Self-verify immediately before writing outputs.
+  // Self-verify immediately before creating output directory or writing files.
   const verified = verify(null, tarGz, createPublicKey(publicKeyPem), Buffer.from(signature, 'base64'));
   if (!verified || signature.length !== 88) {
     throw new Error('Internal error: generated Ed25519 release signature failed self-verification.');
   }
+  mkdirSync(outTarget, { recursive: true, mode: 0o700 });
 
   const meta = {
     schemaVersion: SCHEMA_VERSION,
@@ -283,7 +304,7 @@ export function verifyPackagedRelease({ bundleDir, publicKeyPem, sku = 'launch-k
     throw new Error('release-meta.json keyFingerprint does not match the provided public key.');
   }
   // Confirm gzip stream is well-formed.
-  const rawTar = gunzipSync(tarGz, { maxOutputLength: 50 * 1024 * 1024 });
+  const rawTar = gunzipSync(tarGz, { maxOutputLength: MAX_RELEASE_TAR_BYTES });
   if (rawTar.length < 1024) throw new Error('Decompressed tar archive is unexpectedly small.');
 
   return { ok: true, sku, version, sha256: actualSha, bytes: tarGz.length, fileCount: meta.fileCount, keyFingerprint: expectedFingerprint };

@@ -154,10 +154,13 @@ If upstream email delivery fails, `/api/auth/request-code` burns the undelivered
 #### Option B — Remote Controlled S3 / Cloudflare R2 Private Bucket (`s3`)
 
 **Step 1: Package and Ed25519-sign the staged release (from the repository root)**
-Run `package-release.mjs` from the repository root on the staged directory created in §1.2. It enforces strict Launch Kit completeness (all 10 files, 25 paid components, 4 paid templates), builds a deterministic `release.tar.gz`, computes `release.sha256`, and signs `release.tar.gz` with your Ed25519 private key:
+First load and export `FRAMINO_LICENSE_PRIVATE_KEY_B64` from your secrets manager into the current shell (or pass `--private-key /path/to/private.pem` pointing to a key file stored outside the checkout), because the generator snippet in §1.1 only prints the variable without exporting it:
 
 ```bash
 # Run from the repository root
+# Example: export the base64 Ed25519 private key from your secrets manager (never commit to Git)
+export FRAMINO_LICENSE_PRIVATE_KEY_B64="$(<load-from-secrets-manager>)"
+
 node skills/framino-launch/package-release.mjs \
   /var/lib/framino-private-releases/launch-kit/1.0.0 \
   /var/lib/framino-release-bundles/launch-kit-1.0.0 \

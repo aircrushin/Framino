@@ -162,7 +162,7 @@ When a project includes shots that genuinely require generative video:
    node skills/framino-launch/launch.mjs prepare-paid ./my-project ./route-plan.json \
      --approval ./approval.json --confirm-spend --provider <connected-provider> --model <model>
    ```
-   A `dispatch` action carries the exact `request`, `provider`, `model`, `take`, and `cliArgs` the approved plan authorized. Run those arguments and nothing else: rebuilding the request from the current manifest or from provider settings would spend money on a request the approval never covered. Confirm the spend in this session (`--confirm-spend`); a saved approval does not carry over. Then follow `skills/framino-production/SKILL.md` for `beginCall` -> `openfilm get video` -> `succeedCall` / `failCall` -> `record()` -> `assemble()`, using the dispatch action's request verbatim.
+   A `dispatch` action carries the exact `request`, `provider`, `model`, `take`, `chargeCents`, and `cliArgs` the approved plan authorized. Run those arguments and nothing else: rebuilding the request from the current manifest or from provider settings would spend money on a request the approval never covered. Confirm the spend in this session (`--confirm-spend`); a saved approval does not carry over. Then follow `skills/framino-production/SKILL.md` for `beginCall(root, { shot, take, provider, model, request, planHash: plan.planHash, estimatedCents: action.chargeCents })` -> `openfilm get video` -> `succeedCall` / `failCall` -> `record()` -> `assemble()`, passing the approved `planHash` (matching `manifest.routing.plan_hash`) and `estimatedCents: action.chargeCents` along with the dispatch action's request verbatim.
 
 ## CLI Quick Reference
 

@@ -413,6 +413,16 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
         reason: err instanceof Error ? err.message : 'Script and storyboard must be approved before generation.',
       };
     }
+    const manifestPlanHash = typeof manifest.routing?.plan_hash === 'string' && manifest.routing.plan_hash
+      ? manifest.routing.plan_hash
+      : null;
+    if (manifestPlanHash && manifestPlanHash !== plan.planHash) {
+      return {
+        ok: false,
+        code: 'approval-plan-mismatch',
+        reason: `Manifest routing plan_hash (${manifestPlanHash.slice(0, 12)}) does not match current plan (${plan.planHash.slice(0, 12)}); record the new plan approval before dispatching.`,
+      };
+    }
   }
   return { ok: true, code: null, reason: 'Approval matches exact planHash, budget ceiling, and manifest approvals.' };
 }

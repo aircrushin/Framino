@@ -18,7 +18,7 @@ import { createWebApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { extractValidatedTarGz, signAwsV4Request } from '../src/commerce/distribution.mjs';
 import { assertSafeReleaseRelPath, createArtifactStorage, presignAwsV4GetUrl, S3ArtifactStorage } from '../src/commerce/artifact-storage.mjs';
-import { createDeterministicTarGz } from '../../../skills/framino-launch/package-release.mjs';
+import { calculateDeterministicTarBytes, createDeterministicTarGz, MAX_RELEASE_TAR_BYTES } from '../../../skills/framino-launch/package-release.mjs';
 
 /** @param {test.TestContext} t */
 function tempOutsideRepo(t) {
@@ -450,4 +450,30 @@ test('C1/Item15/M7/CR-5/CR-6/CR-24: S3 bundle default blocks unsigned downgrade,
   ]);
   const entries = [...parseTar(gunzipSync(tarGz)).keys()];
   assert.deepEqual(entries, ['B.txt', 'a.txt']);
+});
+
+test('Round-2 Minor 7: package-release rejects uncompressed tar exceeding 50 MiB limit before creating output files', (t) => {
+  const root = tempOutsideRepo(t);
+  assert.equal(calculateDeterministicTarBytes([{ name: 'a.txt', content: Buffer.from('hi') }]), 512 + 512 + 1024);
+
+  // A highly compressible zero-filled buffer whose uncompressed tar exceeds MAX_RELEASE_TAR_BYTES must fail before gzip/write.
+  const oversized = Buffer.alloc(MAX_RELEASE_TAR_BYTES);
+  assert.throws(
+    () => createDeterministicTarGz([{ name: 'huge.bin', content: oversized }]),
+    /exceeds maximum allowed size/,
+  );
+
+  const stagedDir = writeSyntheticStagedLaunchKit(root);
+  writeFileSync(join(stagedDir, 'huge.bin'), oversized);
+  const { privateKey } = generateKeyPairSync('ed25519', {
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const outDir = join(root, 'oversized-bundle');
+  assert.throws(
+    () => packageStagedRelease({ stagedDir, outputDir: outDir, privateKeyPem: privateKey }),
+    /exceeds maximum allowed size/,
+  );
+  assert.equal(readFileSync(join(stagedDir, 'SKILL.md'), 'utf8').length > 0, true);
+  assert.throws(() => readFileSync(join(outDir, 'release.tar.gz')), /ENOENT/);
 });

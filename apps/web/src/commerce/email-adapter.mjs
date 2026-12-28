@@ -15,6 +15,32 @@ import { createHmac } from 'node:crypto';
 const EMAIL_FETCH_TIMEOUT_MS = 15_000;
 
 /**
+ * Send an outbound transactional email POST with redirect protection, timeout,
+ * and fail-closed mapping of transport/timeout/redirect rejections to EmailDeliveryError (502).
+ * @param {typeof fetch} fetchImpl
+ * @param {string} providerLabel
+ * @param {string} endpoint
+ * @param {RequestInit} init
+ */
+async function postEmail(fetchImpl, providerLabel, endpoint, init) {
+  try {
+    return await fetchImpl(endpoint, {
+      ...init,
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const detail = err instanceof Error && err.name === 'TimeoutError' ? 'timed out' : 'network or redirect error';
+    throw new EmailDeliveryError(
+      `${providerLabel} email delivery failed (${detail}).`,
+      502,
+      'email_delivery_failed'
+    );
+  }
+}
+
+/**
  * @typedef {'memory' | 'resend' | 'postmark' | 'webhook'} EmailProvider
  *
  * @typedef {object} AuthCodeEmailPayload
@@ -125,10 +151,7 @@ export function createEmailSender(config, options = {}) {
         }
         const rendered = renderAuthCodeEmail(payload);
         const endpoint = config.emailApiUrl || 'https://api.resend.com/emails';
-        const response = await fetchImpl(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
+        const response = await postEmail(fetchImpl, 'Resend', endpoint, {
           headers: {
             Authorization: `Bearer ${config.resendApiKey}`,
             'Content-Type': 'application/json',
@@ -167,10 +190,7 @@ export function createEmailSender(config, options = {}) {
         }
         const rendered = renderAuthCodeEmail(payload);
         const endpoint = config.emailApiUrl || 'https://api.postmarkapp.com/email';
-        const response = await fetchImpl(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
+        const response = await postEmail(fetchImpl, 'Postmark', endpoint, {
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -230,10 +250,7 @@ export function createEmailSender(config, options = {}) {
           const sig = createHmac('sha256', config.emailWebhookSecret).update(`${ts}.${body}`, 'utf8').digest('hex');
           headers['X-Framino-Email-Signature'] = `t=${ts},v1=${sig}`;
         }
-        const response = await fetchImpl(config.emailWebhookUrl, {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS),
+        const response = await postEmail(fetchImpl, 'SMTP-HTTP webhook', config.emailWebhookUrl, {
           headers,
           body,
         });

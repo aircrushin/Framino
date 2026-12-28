@@ -555,6 +555,17 @@ test('ledger bridge enforces plan-bound approval, provider confirmation, crash r
     assert.equal(preflight.actions.find((a) => a.shot_id === 'sh02')?.action, 'dispatch');
     assert.equal(preflight.budget.plannedSpendCents, 120);
 
+    // Round-2 Minor 8: A new plan with a different planHash not yet recorded in manifest.routing fails preflight.
+    const altShots = shots.map((s) => (s.shot_id === 'sh02' ? { ...s, estimatedCents: 130 } : s));
+    const altPlan = planRoutes(altShots, { budgetCents: 200 });
+    const altApproval = createPlanApproval(altPlan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedBy: 'founder', approvedAt: NOW });
+    confirmSpend(altApproval.planHash);
+    assert.equal(verifyPlanApproval(altPlan, altApproval, afterRecord).code, 'approval-plan-mismatch');
+    const stalePreflight = await preparePaidPlan(root, altPlan, { approval: altApproval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(stalePreflight.ok, false);
+    assert.equal(stalePreflight.approvalCheck.code, 'approval-plan-mismatch');
+    assert.equal(stalePreflight.actions.find((a) => a.shot_id === 'sh02')?.reason, 'approval-plan-mismatch');
+
     // 3b. Crash scenario A: process dies AFTER writing `running` task and BEFORE clip lands -> recover marks timeout, retry uses take 2
     await assert.rejects(
       () => executePaidShot(root, {

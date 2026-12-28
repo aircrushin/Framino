@@ -47,3 +47,14 @@ export function inTurn(): <T>(task: () => T | Promise<T>) => Promise<T> {
     return run;
   };
 }
+
+/** Non-null refusal reason returned by `useFilm().edit()` when `film.html` is broken or missing. */
+export function brokenEditReason(brokenRev: string | null, brokenReason: string | null): string | null {
+  if (!brokenRev) return null;
+  return brokenReason || 'film.html cannot be read';
+}
+
+/** Outcome of a failed write after attempting recovery: never reports null (success) on rollback. */
+export function editRollbackResult(why: string, recovered: string): { error: string; setBannerError: boolean } {
+  return { error: why || 'Edit could not be saved.', setBannerError: recovered !== 'broken' };
+}
