@@ -384,18 +384,29 @@ test('skills registry supports query, search, dry-run install, versioned install
     const afterEscape = querySkills({ mine, source: 'mine', includeCore: false, includeBundled: false });
     assert.equal(afterEscape.some((s) => s.version === '9.9.9'), false);
 
-    // A symlink whose target cannot be read is a corrupt lock, not a missing one.
-    const hidden = join(work, 'hidden');
-    await mkdir(hidden);
-    await writeFile(join(hidden, 'lock.json'), lockText, 'utf8');
-    await chmod(hidden, 0);
-    try {
+    // An unreadable lock (e.g. a symlink to an unreadable target on POSIX, or a directory at the lock path on Windows) is a corrupt lock, not a missing one.
+    if (process.platform === 'win32') {
       await unlink(lockFile);
-      await symlink(join(hidden, 'lock.json'), lockFile);
-      const unreadable = readSkillLock(mine);
-      assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
-    } finally {
-      await chmod(hidden, 0o700);
+      await mkdir(lockFile);
+      try {
+        const unreadable = readSkillLock(mine);
+        assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
+      } finally {
+        await rm(lockFile, { recursive: true, force: true });
+      }
+    } else {
+      const hidden = join(work, 'hidden');
+      await mkdir(hidden);
+      await writeFile(join(hidden, 'lock.json'), lockText, 'utf8');
+      await chmod(hidden, 0);
+      try {
+        await unlink(lockFile);
+        await symlink(join(hidden, 'lock.json'), lockFile);
+        const unreadable = readSkillLock(mine);
+        assert.equal(unreadable.corrupt?.code, 'corrupt_lock');
+      } finally {
+        await chmod(hidden, 0o700);
+      }
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -543,6 +554,17 @@ test('ledger bridge enforces plan-bound approval, provider confirmation, crash r
     assert.equal(preflight.ok, true);
     assert.equal(preflight.actions.find((a) => a.shot_id === 'sh02')?.action, 'dispatch');
     assert.equal(preflight.budget.plannedSpendCents, 120);
+
+    // Round-2 Minor 8: A new plan with a different planHash not yet recorded in manifest.routing fails preflight.
+    const altShots = shots.map((s) => (s.shot_id === 'sh02' ? { ...s, estimatedCents: 130 } : s));
+    const altPlan = planRoutes(altShots, { budgetCents: 200 });
+    const altApproval = createPlanApproval(altPlan, { maxBudgetCents: 200, providerConfirmation: true, sessionId: SESSION, approvedBy: 'founder', approvedAt: NOW });
+    confirmSpend(altApproval.planHash);
+    assert.equal(verifyPlanApproval(altPlan, altApproval, afterRecord).code, 'approval-plan-mismatch');
+    const stalePreflight = await preparePaidPlan(root, altPlan, { approval: altApproval, provider: 'fal', model: 'seedance-2.0', dryRun: true, now: NOW });
+    assert.equal(stalePreflight.ok, false);
+    assert.equal(stalePreflight.approvalCheck.code, 'approval-plan-mismatch');
+    assert.equal(stalePreflight.actions.find((a) => a.shot_id === 'sh02')?.reason, 'approval-plan-mismatch');
 
     // 3b. Crash scenario A: process dies AFTER writing `running` task and BEFORE clip lands -> recover marks timeout, retry uses take 2
     await assert.rejects(
@@ -1350,6 +1372,26 @@ test('launch.mjs CLI exposes components, validate, skills, workflow, storyboard,
     assert.equal(budget.reservedCents, 150);
     assert.equal(budget.perShot[1].route, 'blocked');
     assert.equal(budget.perShot[1].reason, 'approval-required');
+
+    // Regression: Windows PowerShell UTF-8 BOM JSON and { shots: [...] } wrapper work consistently in validate, budget, and plan
+    const bomSpecPath = join(work, 'bom-spec.json');
+    await writeFile(bomSpecPath, `\uFEFF${JSON.stringify({ id: 'title-reveal', duration: 5, aspectRatio: '16:9', props: { title: 'BOM OK' } })}`, 'utf8');
+    const valBom = await runCli(['validate', bomSpecPath]);
+    assert.equal(valBom.ok, true);
+    assert.equal(valBom.validCount, 1);
+
+    const wrappedShotsFile = join(work, 'wrapped-shots.json');
+    await writeFile(wrappedShotsFile, `\uFEFF${JSON.stringify({
+      shots: [
+        { shot_id: 'sh01', componentId: 'title-reveal' },
+        { shot_id: 'sh02', requiresGenerative: true, estimatedCents: 150 },
+      ],
+    })}`, 'utf8');
+    const wrappedBudget = await runCli(['budget', wrappedShotsFile, '--budget-cents', '200', '--auto-motion']);
+    const wrappedPlan = await runCli(['plan', wrappedShotsFile, '--budget-cents', '200', '--auto-motion']);
+    assert.equal(wrappedBudget.ok, true);
+    assert.equal(wrappedPlan.planHash, wrappedBudget.planHash);
+    assert.equal(wrappedPlan.reservedCents, 150);
 
     // Create dry-run & full workflow subprocess test
     const projOut = join(work, 'novakit-film');

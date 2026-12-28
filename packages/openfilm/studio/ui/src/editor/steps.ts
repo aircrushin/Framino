@@ -47,3 +47,34 @@ export function inTurn(): <T>(task: () => T | Promise<T>) => Promise<T> {
     return run;
   };
 }
+
+export type BrokenFilmRefusal = { rev: string; missing: boolean; detail?: string };
+
+/** Non-null localized refusal reason returned by `useFilm().edit()` when `film.html` is broken or missing. */
+export function brokenEditReason(broken: BrokenFilmRefusal | null, t: (key: string) => string): string | null {
+  if (!broken) return null;
+  if (broken.missing) return t('project.filmMissing');
+  return broken.detail || t('project.filmUnreadable');
+}
+
+/** Outcome of a failed write after attempting recovery: never reports null (success) on rollback. */
+export function editRollbackResult(why: string, recovered: string, t: (key: string) => string): { error: string; setBannerError: boolean } {
+  return { error: why || t('project.editSaveFailed'), setBannerError: recovered !== 'broken' };
+}
+
+/**
+ * Dispatch decision for an undo/redo step. Pure outside-file steps (such as caption edits with no film ops)
+ * remain undoable/redoable even when `film.html` is temporarily broken or missing; steps touching `film.html`
+ * are blocked while broken so history is never dropped.
+ */
+export function stepAction(
+  hasOutside: boolean,
+  opsCount: number,
+  isFilmBroken: boolean,
+): 'outside-only' | 'blocked' | 'outside-and-film' | 'noop' | 'film-only' {
+  if (hasOutside && opsCount === 0) return 'outside-only';
+  if (isFilmBroken) return 'blocked';
+  if (hasOutside) return 'outside-and-film';
+  if (opsCount === 0) return 'noop';
+  return 'film-only';
+}

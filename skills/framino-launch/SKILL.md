@@ -152,6 +152,16 @@ When a project includes shots that genuinely require generative video:
    }
    ```
    Do not put `sessionId` in the file. `--confirm-spend` binds the confirmation to the process that is about to preflight; a saved file does not carry it.
+   When recording an initial plan approval or replacing a previously approved plan bound in `production/manifest.json` (`manifest.routing.plan_hash`), persist the newly approved plan into the manifest before running `prepare-paid` (otherwise preflight fails closed with `approval-plan-mismatch`):
+   ```sh
+   node --input-type=module -e "
+     import { readFileSync } from 'node:fs';
+     import { recordPlanApprovalInManifest } from './skills/framino-launch/ledger-bridge.mjs';
+     const plan = JSON.parse(readFileSync('./route-plan.json', 'utf8'));
+     const approval = JSON.parse(readFileSync('./approval.json', 'utf8'));
+     await recordPlanApprovalInManifest('./my-project', plan, approval);
+   "
+   ```
 3. **Recover before every paid run:**
    ```sh
    node skills/framino-launch/launch.mjs recover ./my-project --dry-run
@@ -162,7 +172,7 @@ When a project includes shots that genuinely require generative video:
    node skills/framino-launch/launch.mjs prepare-paid ./my-project ./route-plan.json \
      --approval ./approval.json --confirm-spend --provider <connected-provider> --model <model>
    ```
-   A `dispatch` action carries the exact `request`, `provider`, `model`, `take`, and `cliArgs` the approved plan authorized. Run those arguments and nothing else: rebuilding the request from the current manifest or from provider settings would spend money on a request the approval never covered. Confirm the spend in this session (`--confirm-spend`); a saved approval does not carry over. Then follow `skills/framino-production/SKILL.md` for `beginCall` -> `openfilm get video` -> `succeedCall` / `failCall` -> `record()` -> `assemble()`, using the dispatch action's request verbatim.
+   A `dispatch` action carries the exact `request`, `provider`, `model`, `take`, `chargeCents`, and `cliArgs` the approved plan authorized. Run those arguments and nothing else: rebuilding the request from the current manifest or from provider settings would spend money on a request the approval never covered. Confirm the spend in this session (`--confirm-spend`); a saved approval does not carry over. Then follow `skills/framino-production/SKILL.md` for `beginCall(root, { shot, take, provider, model, request, planHash: plan.planHash, estimatedCents: action.chargeCents })` -> `openfilm get video` -> `succeedCall` / `failCall` -> `record()` -> `assemble()`, passing the approved `planHash` (matching `manifest.routing.plan_hash`) and `estimatedCents: action.chargeCents` along with the dispatch action's request verbatim.
 
 ## CLI Quick Reference
 

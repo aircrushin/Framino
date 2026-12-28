@@ -413,6 +413,16 @@ export function verifyPlanApproval(plan, approval, manifest = null, { requirePro
         reason: err instanceof Error ? err.message : 'Script and storyboard must be approved before generation.',
       };
     }
+    const manifestPlanHash = typeof manifest.routing?.plan_hash === 'string' && manifest.routing.plan_hash
+      ? manifest.routing.plan_hash
+      : null;
+    if (manifestPlanHash && manifestPlanHash !== plan.planHash) {
+      return {
+        ok: false,
+        code: 'approval-plan-mismatch',
+        reason: `Manifest routing plan_hash (${manifestPlanHash.slice(0, 12)}) does not match current plan (${plan.planHash.slice(0, 12)}); record the new plan approval before dispatching.`,
+      };
+    }
   }
   return { ok: true, code: null, reason: 'Approval matches exact planHash, budget ceiling, and manifest approvals.' };
 }
@@ -1241,7 +1251,15 @@ async function dispatchPaidShot(root, {
   // cross-process lock holds this read and write together. beginCall alone cannot:
   // two calls can both read "no task" before either write lands, and both then dispatch.
   const cliArgs = buildOpenfilmGetVideoArgs({ shot_id, take, provider: boundProvider, model: boundModel, request: req });
-  const task = await beginCall(root, { shot: shot_id, take, provider: boundProvider, model: boundModel, request: req }, { now });
+  const task = await beginCall(root, {
+    shot: shot_id,
+    take,
+    provider: boundProvider,
+    model: boundModel,
+    request: req,
+    planHash: plan.planHash,
+    estimatedCents: route.estimatedCents,
+  }, { now });
   await updateManifest(root, (m) => {
     if (!isRecord(m.reservations)) m.reservations = {};
     m.reservations[task.task_id] = { shot_id, take, cents: route.estimatedCents, request_key: task.request_key };

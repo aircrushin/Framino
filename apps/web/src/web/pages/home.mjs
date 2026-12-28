@@ -116,8 +116,6 @@ export function renderHomePage({ config, signedInEmail = null }) {
               poster="${esc(wideFilm.posterPath ?? '')}">
               Your browser does not support HTML5 video playback.
             </video>` : '<p>The verified widescreen render is pending checksum verification.</p>'}
-              Your browser does not support HTML5 video playback.
-            </video>
           </div>
         </div>
         <div class="chapter-rail" aria-label="Jump to rendered scene">

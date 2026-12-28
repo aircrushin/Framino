@@ -59,8 +59,11 @@ For each shot without a valid selected take:
    - `call` — no task for this take. Continue.
 2. Choose the take: `take = plan.next_take ?? 1`. Build the §6 request object (prompt, duration, aspect_ratio,
    resolution, frame/reference hashes). Write the task **before** the call:
-   `beginCall(root, { shot, take, provider, model, request })`. It computes the `request_key` and stores the task
-   as `running` atomically. If it throws, stop — do not call the vendor.
+   `beginCall(root, { shot, take, provider, model, request, planHash, estimatedCents })` (when `manifest.routing`
+   or `brief.limits.max_budget_cents` is active, `planHash` MUST equal `plan.planHash` / `manifest.routing.plan_hash`
+   and `estimatedCents` MUST be the approved dispatch action's integer `chargeCents`). It verifies approvals,
+   plan-hash binding, and budget ceiling, computes the `request_key`, and stores the task as `running` atomically.
+   If it throws, stop — do not call the vendor.
 3. Call the CLI with a unique `--out`, from `outName(shot, take)`:
    ```
    openfilm get video --via <provider> --model <model> \

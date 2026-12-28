@@ -101,7 +101,7 @@ export function TransitionOnPicture({ item, picture, playing, live = false, blur
       );
     }
     if (item.kind === 'page' && item.src) {
-      return <iframe title="" src={pageUrl(item)} tabIndex={-1} onLoad={() => setBegun(true)} className="pointer-events-none absolute inset-0 h-full w-full border-0" style={{ colorScheme: 'normal' }} />;
+      return <iframe title="" src={pageUrl(item)} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" tabIndex={-1} onLoad={() => setBegun(true)} className="pointer-events-none absolute inset-0 h-full w-full border-0" style={{ colorScheme: 'normal' }} />;
     }
     return null;
   })();

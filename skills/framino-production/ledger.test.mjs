@@ -232,3 +232,32 @@ test('request_key is stable across restarts and changes with the take', async (t
   assert.notEqual(a.request_key, requestKey({ ...request, project_id: 'coffee-30s', shot_id: 'sh01', take: 2 }), 'a new take is a new request');
   assert.equal(takeOfTask(a), 1);
 });
+
+test('beginCall enforces bound plan_hash and budget ceiling when recorded on the manifest', async (t) => {
+  const root = await project(t);
+  const m = await readManifest(root);
+  m.routing = { plan_hash: 'plan_hash_abc123', max_budget_cents: 500 };
+  await writeManifest(root, m);
+
+  await assert.rejects(
+    beginCall(root, { shot: 'sh01', take: 1, provider: 'fal', model: 'm', request, planHash: 'wrong_hash', estimatedCents: 300 }),
+    /planHash does not match/,
+  );
+  await assert.rejects(
+    beginCall(root, { shot: 'sh01', take: 1, provider: 'fal', model: 'm', request, planHash: 'plan_hash_abc123' }),
+    /estimatedCents is required/,
+  );
+  await assert.rejects(
+    beginCall(root, { shot: 'sh01', take: 1, provider: 'fal', model: 'm', request, planHash: 'plan_hash_abc123', estimatedCents: 600 }),
+    /exceed manifest budget ceiling/,
+  );
+  const okTask = await beginCall(root, {
+    shot: 'sh01', take: 1, provider: 'fal', model: 'm', request,
+    planHash: 'plan_hash_abc123', estimatedCents: 300,
+  });
+  assert.equal(okTask.state, 'running');
+  await assert.rejects(
+    beginCall(root, { shot: 'sh01', take: 2, provider: 'fal', model: 'm', request, planHash: 'plan_hash_abc123', estimatedCents: 250 }),
+    /exceed manifest budget ceiling/,
+  );
+});

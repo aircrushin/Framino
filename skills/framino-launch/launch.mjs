@@ -104,10 +104,10 @@ const USAGE = [
   '  Run `openfilm open <folder>`, `openfilm look`, `openfilm render`, and `openfilm get` as before.',
 ].join('\n');
 
-/** Read and parse a JSON file from disk. @param {string} filePath */
+/** Read and parse a JSON file from disk (tolerating a leading UTF-8 BOM from Windows PowerShell). @param {string} filePath */
 async function readJsonFile(filePath) {
   const text = await readFile(resolve(filePath), 'utf8');
-  return JSON.parse(text);
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
 }
 
 /** Parse an optional non-negative integer flag. @param {string | undefined} raw @param {string} flag */
@@ -468,11 +468,13 @@ export async function main(args) {
   }
 
   if (command === 'plan' && positionals.length === 1) {
-    const shots = await readJsonFile(positionals[0]);
-    const overrides = values.overrides ? await readJsonFile(values.overrides) : null;
+    const raw = await readJsonFile(positionals[0]);
+    const shots = Array.isArray(raw) ? raw : (Array.isArray(raw?.shots) ? raw.shots : null);
+    if (!shots) throw new Error('Expected a JSON array of shots or an object with a shots[] array');
+    const overrides = values.overrides ? await readJsonFile(values.overrides) : (raw?.overrides ?? null);
     const approval = values.approval ? await readJsonFile(values.approval) : null;
     const manifest = values.manifest ? await readJsonFile(values.manifest) : null;
-    const budgetCents = parseNonNegativeInt(values['budget-cents'], '--budget-cents') ?? 0;
+    const budgetCents = parseNonNegativeInt(values['budget-cents'], '--budget-cents') ?? (Number.isInteger(raw?.budgetCents) ? raw.budgetCents : 0);
     // A CLI dry-run never grants spending approval unless a valid plan-bound approval file is explicitly verified.
     return planRoutes(shots, {
       budgetCents,

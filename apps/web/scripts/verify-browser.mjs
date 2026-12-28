@@ -26,6 +26,7 @@ async function loadPlaywright() {
 }
 
 function findChromeExecutable() {
+  const localAppData = process.env.LOCALAPPDATA ?? '';
   const candidates = [
     process.env.CHROME_PATH,
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -33,6 +34,10 @@ function findChromeExecutable() {
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    localAppData ? join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   ].filter(Boolean);
   for (const p of candidates) {
     if (p && existsSync(p)) return p;

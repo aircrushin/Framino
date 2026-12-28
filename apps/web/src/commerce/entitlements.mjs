@@ -6,7 +6,7 @@ import { createProviderCheckoutSession, PaymentError, resolveStripePaymentRefs, 
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
- * @typedef {import('./store.mjs').CommerceStore} CommerceStore
+ * @typedef {import('./store.mjs').CommerceStoreAdapter} CommerceStoreAdapter
  * @typedef {import('./store.mjs').OrderRecord} OrderRecord
  * @typedef {import('./store.mjs').EntitlementRecord} EntitlementRecord
  * @typedef {import('./store.mjs').OfflineLicenseCertificate} OfflineLicenseCertificate
@@ -88,7 +88,7 @@ export function verifyOfflineLicense(certificate, publicKeyPem) {
 /**
  * Create an idempotent pending order and provider checkout session.
  * Never marks the order paid or grants entitlements.
- * @param {{ store: CommerceStore, config: WebConfig, skuId: string, buyerEmail: string, idempotencyKey?: string, fetchImpl?: typeof fetch }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, skuId: string, buyerEmail: string, idempotencyKey?: string, fetchImpl?: typeof fetch }} params
  */
 export async function startCheckout({ store, config, skuId, buyerEmail, idempotencyKey, fetchImpl }) {
   const sku = getPurchasableSku(skuId);
@@ -109,20 +109,25 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     );
   }
 
-  const existing = store.findOrderByIdempotencyKey(idemKey);
-  if (existing) {
-    if (existing.buyerEmail !== email || existing.sku !== sku.id) {
+  /** @param {OrderRecord} existingOrder */
+  const reuseExistingOrder = (existingOrder) => {
+    if (existingOrder.buyerEmail !== email || existingOrder.sku !== sku.id) {
       throw new PaymentError('Idempotency key already used for a different order.', 409, 'idempotency_conflict');
     }
-    const checkoutUrl = existing.status === 'pending'
-      ? existing.checkoutUrl || (existing.provider === 'sandbox' && existing.providerSessionId
-        ? `${config.publicUrl}/checkout/test?session_id=${encodeURIComponent(existing.providerSessionId)}`
+    const checkoutUrl = existingOrder.status === 'pending'
+      ? existingOrder.checkoutUrl || (existingOrder.provider === 'sandbox' && existingOrder.providerSessionId
+        ? `${config.publicUrl}/checkout/test?session_id=${encodeURIComponent(existingOrder.providerSessionId)}`
         : '')
-      : `${config.publicUrl}/account?order=${encodeURIComponent(existing.id)}`;
+      : `${config.publicUrl}/account?order=${encodeURIComponent(existingOrder.id)}`;
     if (!checkoutUrl) {
       throw new PaymentError('Checkout reservation is still being created. Retry shortly.', 409, 'checkout_reservation_pending');
     }
-    return { order: existing, checkoutUrl, reused: true };
+    return { order: existingOrder, checkoutUrl, reused: true };
+  };
+
+  const existing = await store.findOrderByIdempotencyKey(idemKey);
+  if (existing) {
+    return reuseExistingOrder(existing);
   }
 
   const now = new Date().toISOString();
@@ -148,7 +153,22 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
     paidAt: null,
   };
 
-  store.saveOrder(draftOrder);
+  if (store.createOrderIfAbsent) {
+    const reserved = await store.createOrderIfAbsent(draftOrder);
+    if (!reserved.created) {
+      return reuseExistingOrder(reserved.order);
+    }
+  } else {
+    try {
+      await store.saveOrder(draftOrder);
+    } catch (err) {
+      if (err && typeof err === 'object' && /** @type {any} */ (err).code === '23505') {
+        const raced = await store.findOrderByIdempotencyKey(idemKey);
+        if (raced) return reuseExistingOrder(raced);
+      }
+      throw err;
+    }
+  }
   const successUrl = `${config.publicUrl}/account?checkout=success&order=${encodeURIComponent(orderId)}`;
   const cancelUrl = `${config.publicUrl}/pricing?checkout=cancelled&order=${encodeURIComponent(orderId)}`;
   const session = await createProviderCheckoutSession({
@@ -164,8 +184,8 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
   draftOrder.provider = session.provider;
   draftOrder.mode = session.mode;
   draftOrder.checkoutUrl = session.checkoutUrl;
-  const saved = store.saveOrder(draftOrder);
-  store.recordAudit('order.created', {
+  const saved = await store.saveOrder(draftOrder);
+  await store.recordAudit('order.created', {
     orderId: saved.id,
     sku: saved.sku,
     amountCents: saved.amountCents,
@@ -184,7 +204,7 @@ export async function startCheckout({ store, config, skuId, buyerEmail, idempote
 /**
  * Process an incoming payment webhook with signature verification, replay protection,
  * strict order/amount matching, idempotency, and server-side entitlement minting.
- * @param {{ store: CommerceStore, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number, fetchImpl?: typeof fetch }} params
+ * @param {{ store: CommerceStoreAdapter, config: WebConfig, provider: string, rawBody: string, headers: Record<string, string | string[] | undefined>, nowSec?: number, fetchImpl?: typeof fetch }} params
  */
 export async function handlePaymentWebhook({ store, config, provider, rawBody, headers, nowSec, fetchImpl }) {
   let event = verifyAndParseWebhook({ config, provider, rawBody, headers, nowSec });
@@ -192,10 +212,10 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
     throw new PaymentError('Webhook payload missing event id.', 400, 'missing_event_id');
   }
 
-  const existingEvent = store.getWebhookEvent(event.provider, event.eventId);
+  const existingEvent = await store.getWebhookEvent(event.provider, event.eventId);
   if (existingEvent) {
-    const order = store.getOrder(existingEvent.orderId);
-    const entitlement = order ? store.findEntitlementByOrder(order.id) : null;
+    const order = await store.getOrder(existingEvent.orderId);
+    const entitlement = order ? await store.findEntitlementByOrder(order.id) : null;
     return {
       ok: true,
       duplicate: true,
@@ -206,7 +226,7 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   }
 
   if (event.action === 'ignored') {
-    store.saveWebhookEvent({
+    await store.saveWebhookEvent({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -220,10 +240,10 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
   // Record a reversal before the Stripe lookup. A paid webhook can otherwise finish its own
   // lookup first, grant a license, and let the buyer download it before the reversal is stored.
   // A failed lookup leaves this record in place and does not mark the webhook processed, so Stripe can retry.
-  const rememberReversal = () => {
+  const rememberReversal = async () => {
     if (event.action !== 'refunded' && event.action !== 'disputed') return;
     if (!event.providerPaymentId && !event.providerChargeId) return;
-    store.savePendingReversal({
+    await store.savePendingReversal({
       key: `${event.provider}:${event.eventId}`,
       provider: event.provider,
       eventId: event.eventId,
@@ -235,224 +255,248 @@ export async function handlePaymentWebhook({ store, config, provider, rawBody, h
       recordedAt: new Date().toISOString(),
     });
   };
-  rememberReversal();
+  await rememberReversal();
 
   if (event.action === 'paid' || event.action === 'refunded' || event.action === 'disputed') {
     event = await resolveStripePaymentRefs({ config, event, fetchImpl });
   }
-  rememberReversal();
+  await rememberReversal();
 
-  const order = (event.orderId ? store.getOrder(event.orderId) : null)
-    ?? (event.providerSessionId ? store.findOrderByProviderSession(event.providerSessionId) : null)
-    ?? (event.providerPaymentId ? store.findOrderByProviderPayment(event.providerPaymentId) : null)
-    ?? (event.providerChargeId ? store.findOrderByProviderCharge(event.providerChargeId) : null);
-  if (!order) {
-    if ((event.action === 'refunded' || event.action === 'disputed') && (event.providerPaymentId || event.providerChargeId)) {
-      const now = new Date().toISOString();
-      store.savePendingReversal({
-        key: `${event.provider}:${event.eventId}`,
-        provider: event.provider,
-        eventId: event.eventId,
-        action: event.action,
-        orderId: event.orderId,
-        providerPaymentId: event.providerPaymentId,
-        providerChargeId: event.providerChargeId,
-        mode: event.mode,
-        recordedAt: now,
-      });
-      store.saveWebhookEvent({
-        key: `${event.provider}:${event.eventId}`,
-        provider: event.provider,
-        eventId: event.eventId,
-        eventType: event.eventType,
-        orderId: event.orderId,
-        processedAt: now,
-      });
-      store.recordAudit('payment.reversal_deferred', {
-        provider: event.provider,
-        action: event.action,
-        mode: event.mode,
-      });
-      return { ok: true, duplicate: false, action: event.action, order: null, entitlement: null, deferred: true };
+  /** @param {CommerceStoreAdapter} txStore */
+  const applyInTransaction = async (txStore) => {
+    const duplicateInTx = await txStore.getWebhookEvent(event.provider, event.eventId);
+    if (duplicateInTx) {
+      const order = await txStore.getOrder(duplicateInTx.orderId);
+      const entitlement = order ? await txStore.findEntitlementByOrder(order.id) : null;
+      return { ok: true, duplicate: true, action: event.action, order, entitlement };
     }
-    throw new PaymentError('Webhook references an unknown order.', 404, 'order_not_found');
-  }
-  if (order.provider !== event.provider) {
-    throw new PaymentError('Webhook provider does not match order provider.', 400, 'order_provider_mismatch');
-  }
-  if (order.mode !== event.mode) {
-    throw new PaymentError('Webhook mode does not match order mode.', 400, 'order_mode_mismatch');
-  }
 
-  const now = new Date().toISOString();
-
-  if (event.action === 'paid') {
-    if (order.status === 'refunded' || order.status === 'disputed') {
-      throw new PaymentError('Cannot mark a refunded or disputed order as paid.', 409, 'order_already_reversed');
-    }
-    if (event.currency !== order.currency) {
-      throw new PaymentError(
-        `Webhook currency (${event.currency}) does not match order currency (${order.currency}).`,
-        400,
-        'currency_mismatch'
-      );
-    }
-    if (event.sku && event.sku !== order.sku) {
-      throw new PaymentError('Webhook SKU does not match order SKU.', 400, 'sku_mismatch');
-    }
-    if (event.provider === 'lemonsqueezy') {
-      if (!event.variantId || event.variantId !== config.lemonSqueezyVariantId) {
-        throw new PaymentError('Lemon Squeezy order variant does not match the configured Launch Kit variant.', 400, 'variant_mismatch');
+    const foundOrder = (event.orderId ? await txStore.getOrder(event.orderId) : null)
+      ?? (event.providerSessionId ? await txStore.findOrderByProviderSession(event.providerSessionId) : null)
+      ?? (event.providerPaymentId ? await txStore.findOrderByProviderPayment(event.providerPaymentId) : null)
+      ?? (event.providerChargeId ? await txStore.findOrderByProviderCharge(event.providerChargeId) : null);
+    if (!foundOrder) {
+      if ((event.action === 'refunded' || event.action === 'disputed') && (event.providerPaymentId || event.providerChargeId)) {
+        const now = new Date().toISOString();
+        await txStore.savePendingReversal({
+          key: `${event.provider}:${event.eventId}`,
+          provider: event.provider,
+          eventId: event.eventId,
+          action: event.action,
+          orderId: event.orderId,
+          providerPaymentId: event.providerPaymentId,
+          providerChargeId: event.providerChargeId,
+          mode: event.mode,
+          recordedAt: now,
+        });
+        await txStore.saveWebhookEvent({
+          key: `${event.provider}:${event.eventId}`,
+          provider: event.provider,
+          eventId: event.eventId,
+          eventType: event.eventType,
+          orderId: event.orderId,
+          processedAt: now,
+        });
+        await txStore.recordAudit('payment.reversal_deferred', {
+          provider: event.provider,
+          action: event.action,
+          mode: event.mode,
+        });
+        return { ok: true, duplicate: false, action: event.action, order: null, entitlement: null, deferred: true };
       }
-      const taxableBase = event.subtotalCents ?? event.amountCents;
-      if (taxableBase !== order.amountCents || (event.amountCents ?? 0) < order.amountCents) {
-        throw new PaymentError('Lemon Squeezy paid amount does not cover the Launch Kit price.', 400, 'amount_mismatch');
-      }
-    } else if (event.amountCents !== order.amountCents) {
-      throw new PaymentError(
-        `Webhook amount (${event.amountCents}) does not match order amount (${order.amountCents}).`,
-        400,
-        'amount_mismatch'
-      );
+      throw new PaymentError('Webhook references an unknown order.', 404, 'order_not_found');
     }
 
-    order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
-    order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
-    const pendingReversal = store.takePendingReversal({
-      provider: event.provider,
-      mode: event.mode,
-      orderId: order.id,
-      providerPaymentId: order.providerPaymentId,
-      providerChargeId: order.providerChargeId,
-    });
-    if (pendingReversal) {
-      order.status = pendingReversal.action;
+    // Acquire row-level lock (`SELECT ... FOR UPDATE` in PostgreSQL) before mutating order state.
+    const order = txStore.getOrderForUpdate
+      ? (await txStore.getOrderForUpdate(foundOrder.id)) ?? foundOrder
+      : foundOrder;
+
+    if (order.provider !== event.provider) {
+      throw new PaymentError('Webhook provider does not match order provider.', 400, 'order_provider_mismatch');
+    }
+    if (order.mode !== event.mode) {
+      throw new PaymentError('Webhook mode does not match order mode.', 400, 'order_mode_mismatch');
+    }
+
+    const now = new Date().toISOString();
+
+    if (event.action === 'paid') {
+      if (order.status === 'refunded' || order.status === 'disputed') {
+        throw new PaymentError('Cannot mark a refunded or disputed order as paid.', 409, 'order_already_reversed');
+      }
+      if (event.currency !== order.currency) {
+        throw new PaymentError(
+          `Webhook currency (${event.currency}) does not match order currency (${order.currency}).`,
+          400,
+          'currency_mismatch'
+        );
+      }
+      if (event.sku && event.sku !== order.sku) {
+        throw new PaymentError('Webhook SKU does not match order SKU.', 400, 'sku_mismatch');
+      }
+      if (event.provider === 'lemonsqueezy') {
+        if (!event.variantId || event.variantId !== config.lemonSqueezyVariantId) {
+          throw new PaymentError('Lemon Squeezy order variant does not match the configured Launch Kit variant.', 400, 'variant_mismatch');
+        }
+        const taxableBase = event.subtotalCents ?? event.amountCents;
+        if (taxableBase !== order.amountCents || (event.amountCents ?? 0) < order.amountCents) {
+          throw new PaymentError('Lemon Squeezy paid amount does not cover the Launch Kit price.', 400, 'amount_mismatch');
+        }
+      } else if (event.amountCents !== order.amountCents) {
+        throw new PaymentError(
+          `Webhook amount (${event.amountCents}) does not match order amount (${order.amountCents}).`,
+          400,
+          'amount_mismatch'
+        );
+      }
+
+      order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
+      order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
+      const pendingReversal = await txStore.takePendingReversal({
+        provider: event.provider,
+        mode: event.mode,
+        orderId: order.id,
+        providerPaymentId: order.providerPaymentId,
+        providerChargeId: order.providerChargeId,
+      });
+      if (pendingReversal) {
+        order.status = pendingReversal.action;
+        order.updatedAt = now;
+        const savedReversed = await txStore.saveOrder(order);
+        await txStore.saveWebhookEvent({
+          key: `${event.provider}:${event.eventId}`,
+          provider: event.provider,
+          eventId: event.eventId,
+          eventType: event.eventType,
+          orderId: savedReversed.id,
+          processedAt: now,
+        });
+        await txStore.recordAudit('entitlement.revoked', {
+          orderId: savedReversed.id,
+          reason: pendingReversal.action,
+          beforeGrant: true,
+        });
+        return { ok: true, duplicate: false, action: pendingReversal.action, order: savedReversed, entitlement: null };
+      }
+
+      order.status = 'paid';
+      order.paidAt = order.paidAt ?? now;
       order.updatedAt = now;
-      store.saveOrder(order);
-      store.saveWebhookEvent({
+      const savedOrder = await txStore.saveOrder(order);
+      if (savedOrder.status === 'refunded' || savedOrder.status === 'disputed') {
+        throw new PaymentError('Cannot mark a refunded or disputed order as paid.', 409, 'order_already_reversed');
+      }
+
+      let entitlement = await txStore.findEntitlementByOrder(savedOrder.id);
+      if (!entitlement) {
+        const licenseId = `lic_${randomBytes(10).toString('hex')}`;
+        const cert = signOfflineLicense({
+          schemaVersion: 1,
+          licenseId,
+          sku: savedOrder.sku,
+          purchasedVersion: savedOrder.productVersion,
+          entitledVersions: [savedOrder.productVersion],
+          holderEmail: savedOrder.buyerEmail,
+          orderId: savedOrder.id,
+          mode: savedOrder.mode,
+          issuedAt: now,
+          offlineRights: 'Perpetual offline rights for purchased version. Commercial video output permitted. No runtime phone-home required.',
+          keyFingerprint: config.licenseKeyFingerprint,
+        }, config.licensePrivateKeyPem);
+        await txStore.saveLicense(cert);
+
+        entitlement = await txStore.saveEntitlement({
+          id: `ent_${randomBytes(10).toString('hex')}`,
+          buyerEmail: savedOrder.buyerEmail,
+          sku: savedOrder.sku,
+          purchasedVersion: savedOrder.productVersion,
+          entitledVersions: [savedOrder.productVersion],
+          offlinePerpetual: true,
+          status: 'active',
+          orderId: savedOrder.id,
+          licenseId,
+          grantedAt: now,
+          revokedAt: null,
+          revokeReason: null,
+        });
+      }
+
+      await txStore.saveWebhookEvent({
         key: `${event.provider}:${event.eventId}`,
         provider: event.provider,
         eventId: event.eventId,
         eventType: event.eventType,
-        orderId: order.id,
+        orderId: savedOrder.id,
         processedAt: now,
       });
-      store.recordAudit('entitlement.revoked', {
-        orderId: order.id,
-        reason: pendingReversal.action,
-        beforeGrant: true,
+      await txStore.recordAudit('entitlement.granted', {
+        orderId: savedOrder.id,
+        entitlementId: entitlement.id,
+        licenseId: entitlement.licenseId,
+        sku: entitlement.sku,
+        version: entitlement.purchasedVersion,
+        mode: savedOrder.mode,
       });
-      return { ok: true, duplicate: false, action: pendingReversal.action, order, entitlement: null };
+      return { ok: true, duplicate: false, action: 'paid', order: savedOrder, entitlement };
     }
 
-    order.status = 'paid';
-    order.paidAt = order.paidAt ?? now;
-    order.updatedAt = now;
-    store.saveOrder(order);
-
-    let entitlement = store.findEntitlementByOrder(order.id);
-    if (!entitlement) {
-      const licenseId = `lic_${randomBytes(10).toString('hex')}`;
-      const cert = signOfflineLicense({
-        schemaVersion: 1,
-        licenseId,
-        sku: order.sku,
-        purchasedVersion: order.productVersion,
-        entitledVersions: [order.productVersion],
-        holderEmail: order.buyerEmail,
-        orderId: order.id,
-        mode: order.mode,
-        issuedAt: now,
-        offlineRights: 'Perpetual offline rights for purchased version. Commercial video output permitted. No runtime phone-home required.',
-        keyFingerprint: config.licenseKeyFingerprint,
-      }, config.licensePrivateKeyPem);
-      store.saveLicense(cert);
-
-      entitlement = store.saveEntitlement({
-        id: `ent_${randomBytes(10).toString('hex')}`,
-        buyerEmail: order.buyerEmail,
-        sku: order.sku,
-        purchasedVersion: order.productVersion,
-        entitledVersions: [order.productVersion],
-        offlinePerpetual: true,
-        status: 'active',
-        orderId: order.id,
-        licenseId,
-        grantedAt: now,
-        revokedAt: null,
-        revokeReason: null,
+    if (event.action === 'refunded' || event.action === 'disputed') {
+      order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
+      order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
+      order.status = event.action;
+      order.updatedAt = now;
+      const savedOrder = await txStore.saveOrder(order);
+      const entitlement = await txStore.findEntitlementByOrder(savedOrder.id);
+      if (entitlement && entitlement.status === 'active') {
+        entitlement.status = 'revoked';
+        entitlement.revokedAt = now;
+        entitlement.revokeReason = event.action;
+        await txStore.saveEntitlement(entitlement);
+      }
+      await txStore.takePendingReversal({
+        provider: event.provider,
+        mode: event.mode,
+        orderId: savedOrder.id,
+        providerPaymentId: savedOrder.providerPaymentId,
+        providerChargeId: savedOrder.providerChargeId,
       });
+      await txStore.saveWebhookEvent({
+        key: `${event.provider}:${event.eventId}`,
+        provider: event.provider,
+        eventId: event.eventId,
+        eventType: event.eventType,
+        orderId: savedOrder.id,
+        processedAt: now,
+      });
+      await txStore.recordAudit('entitlement.revoked', {
+        orderId: savedOrder.id,
+        reason: event.action,
+      });
+      return { ok: true, duplicate: false, action: event.action, order: savedOrder, entitlement };
     }
 
-    store.saveWebhookEvent({
-      key: `${event.provider}:${event.eventId}`,
-      provider: event.provider,
-      eventId: event.eventId,
-      eventType: event.eventType,
-      orderId: order.id,
-      processedAt: now,
-    });
-    store.recordAudit('entitlement.granted', {
-      orderId: order.id,
-      entitlementId: entitlement.id,
-      licenseId: entitlement.licenseId,
-      sku: entitlement.sku,
-      version: entitlement.purchasedVersion,
-      mode: order.mode,
-    });
-    return { ok: true, duplicate: false, action: 'paid', order, entitlement };
-  }
+    return { ok: true, duplicate: false, action: event.action, order, entitlement: null };
+  };
 
-  if (event.action === 'refunded' || event.action === 'disputed') {
-    order.providerPaymentId = event.providerPaymentId ?? order.providerPaymentId;
-    order.providerChargeId = event.providerChargeId ?? order.providerChargeId ?? null;
-    order.status = event.action;
-    order.updatedAt = now;
-    store.saveOrder(order);
-    const entitlement = store.findEntitlementByOrder(order.id);
-    if (entitlement && entitlement.status === 'active') {
-      entitlement.status = 'revoked';
-      entitlement.revokedAt = now;
-      entitlement.revokeReason = event.action;
-      store.saveEntitlement(entitlement);
-    }
-    store.takePendingReversal({
-      provider: event.provider,
-      mode: event.mode,
-      orderId: order.id,
-      providerPaymentId: order.providerPaymentId,
-      providerChargeId: order.providerChargeId,
-    });
-    store.saveWebhookEvent({
-      key: `${event.provider}:${event.eventId}`,
-      provider: event.provider,
-      eventId: event.eventId,
-      eventType: event.eventType,
-      orderId: order.id,
-      processedAt: now,
-    });
-    store.recordAudit('entitlement.revoked', {
-      orderId: order.id,
-      reason: event.action,
-    });
-    return { ok: true, duplicate: false, action: event.action, order, entitlement };
-  }
-
-  return { ok: true, duplicate: false, action: event.action, order, entitlement: null };
+  return store.withTransaction ? store.withTransaction(applyInTransaction) : applyInTransaction(store);
 }
 
 /**
  * Find an active server-side entitlement matching buyer, SKU, and exact version.
- * @param {CommerceStore} store
+ * @param {CommerceStoreAdapter} store
  * @param {string} email
  * @param {string} sku
  * @param {string} version
+ * @param {string} [mode]
  */
-export function findActiveEntitlement(store, email, sku, version, mode = '') {
-  return store.listEntitlementsByEmail(email).find((ent) => {
-    if (ent.status !== 'active' || ent.sku !== sku || !ent.entitledVersions.includes(version)) return false;
-    if (!mode) return true;
-    const order = store.getOrder(ent.orderId);
-    return order?.mode === mode;
-  }) ?? null;
+export async function findActiveEntitlement(store, email, sku, version, mode = '') {
+  const entitlements = await store.listEntitlementsByEmail(email);
+  for (const ent of entitlements) {
+    if (ent.status !== 'active' || ent.sku !== sku || !ent.entitledVersions.includes(version)) continue;
+    if (!mode) return ent;
+    const order = await store.getOrder(ent.orderId);
+    if (order?.mode === mode) return ent;
+  }
+  return null;
 }

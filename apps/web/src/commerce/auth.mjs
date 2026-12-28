@@ -3,7 +3,8 @@ import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
- * @typedef {import('./store.mjs').CommerceStore} CommerceStore
+ * @typedef {import('./store.mjs').CommerceStoreAdapter} CommerceStoreAdapter
+ * @typedef {import('./email-adapter.mjs').EmailSender} EmailSender
  */
 
 export const SESSION_COOKIE_NAME = 'framino_session';
@@ -74,26 +75,23 @@ export function parseCookies(header) {
 
 /**
  * Start a passwordless verification challenge for email login.
- * In non-live modes, returns devPreviewCode so local QA and tests can sign in without external SMTP.
- * In live mode, never exposes the code in HTTP output.
- * @param {CommerceStore} store
+ * Dispatches the 6-digit code through the configured EmailSender (Resend, Postmark, webhook, or memory).
+ * In non-live modes with FRAMINO_EXPOSE_DEV_AUTH_CODE=true, also returns devPreviewCode for local QA.
+ * In live mode, never exposes the code in HTTP output or logs.
+ * @param {CommerceStoreAdapter} store
  * @param {string} rawEmail
  * @param {WebConfig} config
  * @param {string} [clientIp]
+ * @param {EmailSender} [emailSender]
  */
-export function createEmailChallenge(store, rawEmail, config, clientIp = '') {
+export async function createEmailChallenge(store, rawEmail, config, clientIp = '', emailSender) {
   const email = normalizeEmail(rawEmail);
   const ip = String(clientIp ?? '').trim().slice(0, 64);
-  if (store.countRecentAuthChallenges(email) >= MAX_CHALLENGES_PER_EMAIL) {
-    throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
-  }
-  if (ip && store.countRecentAuthChallengesByIp(ip) >= MAX_CHALLENGES_PER_IP) {
-    throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
-  }
   const id = `chl_${randomBytes(12).toString('hex')}`;
   const code = String(randomInt(100000, 1000000));
   const now = Date.now();
-  store.saveAuthChallenge({
+  const expiresInSeconds = Math.floor(CHALLENGE_TTL_MS / 1000);
+  const challengeRecord = {
     id,
     email,
     codeHash: sha256Hex(`${id}:${code}:${config.sessionSecret}`),
@@ -102,28 +100,64 @@ export function createEmailChallenge(store, rawEmail, config, clientIp = '') {
     used: false,
     attempts: 0,
     clientIp: ip,
-  });
-  store.recordAudit('auth.challenge_created', { email, challengeId: id });
+  };
+  if (store.createAuthChallengeWithLimits) {
+    await store.createAuthChallengeWithLimits(challengeRecord, {
+      maxGlobal: 500,
+      maxPerEmail: MAX_CHALLENGES_PER_EMAIL,
+      maxPerIp: MAX_CHALLENGES_PER_IP,
+      windowMs: CHALLENGE_TTL_MS,
+    });
+  } else {
+    if ((await store.countRecentAuthChallenges(email)) >= MAX_CHALLENGES_PER_EMAIL) {
+      throw new TypeError('Too many verification codes were requested. Wait for the current code to expire.');
+    }
+    if (ip && (await store.countRecentAuthChallengesByIp(ip)) >= MAX_CHALLENGES_PER_IP) {
+      throw new TypeError('Too many verification codes were requested from this network. Wait a few minutes and try again.');
+    }
+    await store.saveAuthChallenge(challengeRecord);
+  }
+
+  let deliveryProvider = emailSender?.provider ?? 'memory';
+  if (emailSender) {
+    try {
+      const delivery = await emailSender.sendAuthCode({
+        to: email,
+        code,
+        challengeId: id,
+        expiresInSeconds,
+        publicUrl: config.publicUrl,
+      });
+      deliveryProvider = delivery.provider;
+    } catch (err) {
+      // Burn the undelivered challenge so an unused code cannot sit active if mail fails.
+      await store.markAuthChallengeUsed(id);
+      throw err;
+    }
+  }
+
+  await store.recordAudit('auth.challenge_created', { email, challengeId: id, emailProvider: deliveryProvider });
   return {
     challengeId: id,
     email,
-    expiresInSeconds: Math.floor(CHALLENGE_TTL_MS / 1000),
+    expiresInSeconds,
+    deliveryProvider,
     ...(config.exposeDevAuthCode ? { devPreviewCode: code } : {}),
   };
 }
 
 /**
  * Create an authenticated session cookie for an email address.
- * @param {CommerceStore} store
+ * @param {CommerceStoreAdapter} store
  * @param {string} rawEmail
  * @param {WebConfig} config
  */
-export function issueSession(store, rawEmail, config) {
+export async function issueSession(store, rawEmail, config) {
   const email = normalizeEmail(rawEmail);
   const rawToken = randomBytes(24).toString('hex');
   const now = Date.now();
   const expiresAt = new Date(now + SESSION_TTL_MS).toISOString();
-  store.saveSession({
+  await store.saveSession({
     tokenHash: sha256Hex(rawToken),
     email,
     createdAt: new Date(now).toISOString(),
@@ -132,19 +166,19 @@ export function issueSession(store, rawEmail, config) {
   const signed = signToken(rawToken, config.sessionSecret);
   const isHttps = config.publicUrl.startsWith('https://');
   const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${isHttps ? '; Secure' : ''}`;
-  store.recordAudit('auth.session_issued', { email });
+  await store.recordAudit('auth.session_issued', { email });
   return { email, expiresAt, cookie, signedToken: signed };
 }
 
 /**
  * Verify an email challenge and mint a session.
- * @param {CommerceStore} store
+ * @param {CommerceStoreAdapter} store
  * @param {string} challengeId
  * @param {string} code
  * @param {WebConfig} config
  */
-export function verifyEmailChallenge(store, challengeId, code, config) {
-  const challenge = store.getAuthChallenge(String(challengeId ?? '').trim());
+export async function verifyEmailChallenge(store, challengeId, code, config) {
+  const challenge = await store.getAuthChallenge(String(challengeId ?? '').trim());
   if (!challenge || challenge.used) {
     return null;
   }
@@ -155,17 +189,22 @@ export function verifyEmailChallenge(store, challengeId, code, config) {
   if (expectedHash.length !== challenge.codeHash.length) return null;
   const valid = timingSafeEqual(Buffer.from(expectedHash, 'hex'), Buffer.from(challenge.codeHash, 'hex'));
   if (!valid) {
-    store.recordAuthChallengeFailure(challenge.id);
+    await store.recordAuthChallengeFailure(challenge.id);
     return null;
   }
-  store.markAuthChallengeUsed(challenge.id);
+  const consumed = store.consumeAuthChallenge
+    ? await store.consumeAuthChallenge(challenge.id, 5)
+    : (await store.markAuthChallengeUsed(challenge.id), true);
+  if (!consumed) {
+    return null;
+  }
   try {
-    return issueSession(store, challenge.email, config);
+    return await issueSession(store, challenge.email, config);
   } catch (err) {
-    const current = store.getAuthChallenge(challenge.id);
+    const current = await store.getAuthChallenge(challenge.id);
     if (current) {
       current.used = false;
-      store.saveAuthChallenge(current);
+      await store.saveAuthChallenge(current);
     }
     throw err;
   }
@@ -174,11 +213,11 @@ export function verifyEmailChallenge(store, challengeId, code, config) {
 /**
  * Resolve authenticated user from either HttpOnly session cookie or Authorization: Bearer token.
  * @param {{ headers: Record<string, string | string[] | undefined> }} req
- * @param {CommerceStore} store
+ * @param {CommerceStoreAdapter} store
  * @param {WebConfig} config
- * @returns {{ email: string, tokenHash: string } | null}
+ * @returns {Promise<{ email: string, tokenHash: string } | null>}
  */
-export function authenticateRequest(req, store, config) {
+export async function authenticateRequest(req, store, config) {
   const cookieHeader = Array.isArray(req.headers.cookie) ? req.headers.cookie[0] : req.headers.cookie;
   const authHeader = Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization;
   let candidate = '';
@@ -192,7 +231,7 @@ export function authenticateRequest(req, store, config) {
   const rawToken = verifySignedToken(candidate, config.sessionSecret);
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);
-  const session = store.getSession(tokenHash);
+  const session = await store.getSession(tokenHash);
   if (!session) return null;
   return { email: session.email, tokenHash };
 }

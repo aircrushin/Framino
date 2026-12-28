@@ -81,16 +81,58 @@ export function planCall(manifest, shot, take) {
 
 /**
  * Rule 1: write the task (state: running) BEFORE the call, atomically. Refuses a second begin for the same
- * take, and refuses to begin before both approvals. `expectUpdatedAt` is taken from a fresh read so a
- * concurrent writer cannot be overwritten (contract §4.1).
+ * take, refuses to begin before both approvals, and enforces bound planHash + budget ceiling whenever
+ * `manifest.routing` or `brief.limits.max_budget_cents` specifies them. `expectUpdatedAt` is taken from a
+ * fresh read so a concurrent writer cannot be overwritten (contract §4.1).
  * @param {string} root
- * @param {{ shot: string, take: number, provider: string, model: string, request: Record<string, any> }} spec
+ * @param {{ shot: string, take: number, provider: string, model: string, request: Record<string, any>, planHash?: string, estimatedCents?: number }} spec
  * @param {{ now?: string, validate?: Function }} [options] `validate` is accepted for symmetry, not used here.
  * @returns {Promise<Record<string, any>>} the task as written
  */
-export async function beginCall(root, { shot, take, provider, model, request }, { now = new Date().toISOString() } = {}) {
+export async function beginCall(root, { shot, take, provider, model, request, planHash, estimatedCents }, { now = new Date().toISOString() } = {}) {
   const before = await readManifest(root);
   assertApproved(before);
+  const boundPlanHash = typeof before.routing?.plan_hash === 'string' && before.routing.plan_hash ? before.routing.plan_hash : null;
+  if (boundPlanHash && planHash !== boundPlanHash) {
+    throw new ManifestError({
+      code: 'invalid_request',
+      message: 'planHash does not match the approved plan hash bound in manifest.routing',
+      retryable: false,
+    });
+  }
+  const rawCap = before.routing?.max_budget_cents ?? before.brief?.limits?.max_budget_cents;
+  if (rawCap !== undefined && rawCap !== null) {
+    if (!Number.isSafeInteger(rawCap) || rawCap < 0) {
+      throw new ManifestError({ code: 'invalid_request', message: 'invalid budget ceiling in manifest', retryable: false });
+    }
+    if (!Number.isSafeInteger(estimatedCents) || estimatedCents < 0) {
+      throw new ManifestError({
+        code: 'invalid_request',
+        message: 'estimatedCents is required when a manifest budget ceiling is active',
+        retryable: false,
+      });
+    }
+    const committedCents = (before.tasks ?? [])
+      .filter((t) => t.state === 'running' || t.state === 'succeeded')
+      .reduce((sum, t) => {
+        const reserved = before.reservations?.[t.task_id]?.cents;
+        if (!Number.isSafeInteger(reserved) || reserved < 0) {
+          throw new ManifestError({
+            code: 'invalid_request',
+            message: `committed task ${t.task_id} is missing a cost reservation; refusing to spend past unknown total`,
+            retryable: false,
+          });
+        }
+        return sum + reserved;
+      }, 0);
+    if (committedCents + estimatedCents > rawCap) {
+      throw new ManifestError({
+        code: 'balance',
+        message: `shot ${shot} (${estimatedCents} cents) would exceed manifest budget ceiling (${committedCents}/${rawCap} cents)`,
+        retryable: false,
+      });
+    }
+  }
   if (!(before.shots ?? []).some((s) => s.shot_id === shot)) {
     throw new ManifestError({ code: 'invalid_request', message: `no such shot: ${shot}`, retryable: false });
   }
@@ -121,6 +163,10 @@ export async function beginCall(root, { shot, take, provider, model, request }, 
   };
   await updateManifest(root, (m) => {
     m.tasks.push(task);
+    if (Number.isSafeInteger(estimatedCents) && estimatedCents >= 0) {
+      if (!m.reservations || typeof m.reservations !== 'object' || Array.isArray(m.reservations)) m.reservations = {};
+      m.reservations[task.task_id] = { shot_id: shot, take, cents: estimatedCents, request_key: task.request_key };
+    }
     const target = m.shots.find((s) => s.shot_id === shot);
     if (target) target.status = 'generating';
   }, { expectUpdatedAt: before.updated_at, now });
