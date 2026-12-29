@@ -1,7 +1,7 @@
 // @ts-check
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { APP_ROOT } from '../src/config.mjs';
+import { APP_ROOT, resolvePublicUrl } from '../src/config.mjs';
 import { getMotionProtocol, renderComponentPreview } from '../src/catalog/protocol-consumer.mjs';
 import { getAllCatalogEntries, getCatalogStats, getTemplateCatalogEntries } from '../src/catalog/skills-catalog.mjs';
 import { getShowcaseSummary } from '../src/catalog/showcase.mjs';
@@ -9,8 +9,9 @@ import { renderOgCardSvg, renderRobotsTxt, renderSitemapXml } from '../src/growt
 import { COMPONENT_CATALOG, TEMPLATE_CATALOG } from '../../../skills/framino-launch/catalog.mjs';
 
 const PUBLIC_DIR = resolve(APP_ROOT, 'public');
-const DIST_PUBLIC = resolve(APP_ROOT, 'dist', 'public');
-const PUBLIC_URL = (process.env.FRAMINO_PUBLIC_URL ?? 'https://framino.dev').trim().replace(/\/+$/, '');
+const DIST_DIR = resolve(APP_ROOT, 'dist');
+const DIST_PUBLIC = resolve(DIST_DIR, 'public');
+const PUBLIC_URL = resolvePublicUrl(process.env).url;
 
 /** @param {string} relPath */
 function assertExists(relPath) {
@@ -106,8 +107,8 @@ for (const rel of publicFiles) {
 }
 
 // 4. Verify 10-slot showcase ledger, canonical component ID alignment, and published media on disk
-const showcase = getShowcaseSummary();
-if (showcase.totalSlots !== 10 || showcase.publishedCount < 9) {
+const showcase = getShowcaseSummary({ verifyDiskOnly: true });
+if (showcase.totalSlots !== 10 || showcase.publishedCount !== 10) {
   throw new Error(`Showcase verification failed: published=${showcase.publishedCount}, total=${showcase.totalSlots}`);
 }
 for (const entry of showcase.entries) {
@@ -121,13 +122,32 @@ for (const entry of showcase.entries) {
       throw new Error(`Published showcase slot ${entry.slot} (${entry.id}) missing media or poster path`);
     }
     assertExists(`media/${entry.mediaFile}`);
+    assertExists(`media/${entry.posterPath.replace(/^\/media\//, '')}`);
   }
 }
 
-// 5. Build dist/public for static CDN / Vercel serving
+// 5. Build dist/public for static CDN / Vercel serving and write build-verified showcase manifest
 rmSync(DIST_PUBLIC, { recursive: true, force: true });
 mkdirSync(DIST_PUBLIC, { recursive: true });
 cpSync(PUBLIC_DIR, DIST_PUBLIC, { recursive: true });
+
+const showcaseManifest = {
+  generatedAt: new Date().toISOString(),
+  publishedCount: showcase.publishedCount,
+  totalSlots: showcase.totalSlots,
+  entries: showcase.entries
+    .filter((entry) => entry.status === 'published' && entry.verifiedMedia && entry.mediaFile)
+    .map((entry) => ({
+      id: entry.id,
+      slot: entry.slot,
+      mediaFile: entry.mediaFile,
+      posterFile: entry.posterPath ? entry.posterPath.replace(/^\/media\//, '') : null,
+      posterExists: Boolean(entry.posterPath),
+      bytes: entry.verifiedMedia?.bytes ?? 0,
+      sha256: entry.verifiedMedia?.sha256 ?? '',
+    })),
+};
+writeFileSync(join(DIST_DIR, 'showcase-manifest.json'), JSON.stringify(showcaseManifest, null, 2) + '\n', 'utf8');
 
 // 6. Emit static SEO files and Open Graph cards into dist/public
 writeFileSync(join(DIST_PUBLIC, 'sitemap.xml'), renderSitemapXml(PUBLIC_URL), 'utf8');
@@ -143,7 +163,7 @@ const ogCards = [
   { slug: 'docs', title: 'Codex & Claude Code Docs', subtitle: 'Scaffold film.html locally, edit in Framino Studio, and render 1080p MP4 at $0 model spend.', kicker: 'AGENT SETUP GUIDE' },
 ];
 for (const card of ogCards) {
-  writeFileSync(join(ogDir, `${card.slug}.svg`), renderOgCardSvg(card), 'utf8');
+  writeFileSync(join(ogDir, `${card.slug}.svg`), renderOgCardSvg({ ...card, publicUrl: PUBLIC_URL }), 'utf8');
 }
 
 const builtFiles = listFiles(DIST_PUBLIC);

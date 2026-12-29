@@ -26,6 +26,7 @@ import { resolve, sep } from 'node:path';
  * @property {number} port
  * @property {string} host
  * @property {string} publicUrl
+ * @property {boolean} publicUrlConfigured
  * @property {PaymentMode} paymentMode
  * @property {PaymentProvider} paymentProvider
  * @property {boolean} allowLivePayments
@@ -96,6 +97,40 @@ function validateHttpUrl(raw, name) {
   return parsed;
 }
 
+/** @param {string} raw */
+function normalizeOriginCandidate(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+/**
+ * Resolve the public origin strictly from environment configuration:
+ * 1. FRAMINO_PUBLIC_URL
+ * 2. Vercel deployment origin (VERCEL_URL on preview, VERCEL_PROJECT_PRODUCTION_URL or VERCEL_URL otherwise)
+ * 3. Local development fallback (http://<host>:<port>)
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [host]
+ * @param {number} [port]
+ */
+export function resolvePublicUrl(env = process.env, host = '127.0.0.1', port = 4173) {
+  const explicit = (env.FRAMINO_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
+  if (explicit) {
+    return { url: explicit, configured: true };
+  }
+  const vercelEnv = (env.VERCEL_ENV ?? '').trim().toLowerCase();
+  const vercelProd = normalizeOriginCandidate(env.VERCEL_PROJECT_PRODUCTION_URL ?? '');
+  const vercelPreview = normalizeOriginCandidate(env.VERCEL_URL ?? '');
+  const vercelOrigin = vercelEnv === 'preview'
+    ? (vercelPreview || vercelProd)
+    : (vercelProd || vercelPreview);
+  if (vercelOrigin) {
+    return { url: vercelOrigin, configured: true };
+  }
+  return { url: `http://${host}:${port || 4173}`, configured: false };
+}
+
 /**
  * Load and validate runtime configuration with strict fail-closed live payment guards.
  * @param {Record<string, string | undefined>} [env]
@@ -107,7 +142,8 @@ export function loadConfig(env = process.env) {
     throw new RangeError(`Invalid PORT: ${env.PORT}`);
   }
   const host = (env.HOST ?? '127.0.0.1').trim() || '127.0.0.1';
-  const rawUrl = (env.FRAMINO_PUBLIC_URL ?? `http://${host}:${port || 4173}`).trim().replace(/\/+$/, '');
+  const resolvedPublic = resolvePublicUrl(env, host, port);
+  const rawUrl = resolvedPublic.url;
   const parsedPublicUrl = validateHttpUrl(rawUrl, 'FRAMINO_PUBLIC_URL');
 
   // Persistence store selection: local JSON default, PostgreSQL when DATABASE_URL is configured.
@@ -399,6 +435,7 @@ export function loadConfig(env = process.env) {
     port,
     host,
     publicUrl: rawUrl,
+    publicUrlConfigured: resolvedPublic.configured,
     paymentMode,
     paymentProvider,
     allowLivePayments,

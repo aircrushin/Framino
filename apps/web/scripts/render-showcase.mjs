@@ -47,10 +47,200 @@ const STUDIO_TIMELINE = join(MEDIA_DIR, 'studio-timeline.webp');
  * @property {string} id
  * @property {'16:9' | '9:16'} aspectRatio
  * @property {string | null} screenshotPath
+ * @property {string} [uiMockupHtml]
  * @property {boolean} [cropTopViewport]
  * @property {number} posterSec
  * @property {Array<{ id: string, duration: number, props: Record<string, any> }>} scenes
  */
+
+/** Original self-contained HTML UI frame rendered locally via Chromium for Slot 06 (TraceGrid). */
+const TRACEGRID_UI_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1600px; height: 960px; overflow: hidden;
+    background: #0B1016; color: #E2E8F0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    display: grid; grid-template-rows: 58px 1fr;
+  }
+  .mono { font-family: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px; background: #101720; border-bottom: 1px solid #1E293B;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .badge-mark {
+    width: 28px; height: 28px; border-radius: 6px; background: #1D4ED8; color: #F8FAFC;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .top-pills { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+  .pill {
+    padding: 5px 11px; border-radius: 999px; border: 1px solid #263548;
+    background: #141E2B; color: #94A3B8;
+  }
+  .pill.ok { border-color: #14532D; background: #0B2618; color: #4ADE80; }
+  .pill.accent { border-color: #1E40AF; background: #112240; color: #38BDF8; }
+  .workspace { display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
+  .sidebar {
+    background: #0E141C; border-right: 1px solid #1E293B; padding: 18px 14px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .side-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: #64748B; padding: 0 8px; }
+  .run-item {
+    padding: 11px 12px; border-radius: 8px; border: 1px solid transparent;
+    display: flex; flex-direction: column; gap: 4px; background: transparent;
+  }
+  .run-item.active { background: #141F2E; border-color: #2563EB; }
+  .run-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; }
+  .run-meta { font-size: 11.5px; color: #94A3B8; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .dot-pass { background: #34D399; }
+  .dot-warn { background: #FBBF24; }
+  .main { display: grid; grid-template-rows: auto 1fr 290px; padding: 20px 24px; gap: 18px; min-height: 0; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .kpi-card {
+    background: #101720; border: 1px solid #1E293B; border-radius: 8px; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .kpi-label { font-size: 11.5px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.08em; }
+  .kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; color: #F8FAFC; }
+  .kpi-sub { font-size: 12px; color: #38BDF8; }
+  .panel {
+    background: #101720; border: 1px solid #1E293B; border-radius: 10px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 16px; background: #131C28; border-bottom: 1px solid #1E293B;
+    font-size: 12.5px; font-weight: 600; color: #CBD5E1;
+  }
+  .timeline-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 11px; flex: 1; justify-content: center; }
+  .ruler { display: flex; justify-content: space-between; font-size: 11px; color: #64748B; padding-left: 196px; margin-bottom: 2px; }
+  .span-row { display: grid; grid-template-columns: 188px 1fr 68px; align-items: center; gap: 12px; }
+  .span-name { font-size: 13px; color: #E2E8F0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .span-track { position: relative; height: 24px; background: #0B1016; border: 1px solid #1E293B; border-radius: 5px; }
+  .span-bar {
+    position: absolute; top: 3px; bottom: 3px; border-radius: 3px;
+    display: flex; align-items: center; padding-left: 8px; font-size: 11px; font-weight: 600; color: #0B1016;
+  }
+  .bar-blue { background: #38BDF8; }
+  .bar-indigo { background: #818CF8; }
+  .bar-green { background: #34D399; }
+  .span-dur { font-size: 12px; color: #94A3B8; text-align: right; }
+  .inspector { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-height: 0; }
+  pre {
+    padding: 14px 16px; font-size: 12.5px; line-height: 1.55; color: #CBD5E1;
+    overflow: hidden; white-space: pre;
+  }
+  .k { color: #7DD3FC; } .s { color: #A7F3D0; } .n { color: #FDE68A; }
+  .add { color: #4ADE80; background: rgba(34, 197, 94, 0.12); display: block; }
+  .del { color: #F87171; background: rgba(239, 68, 68, 0.12); display: block; }
+  .ctx { color: #94A3B8; display: block; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span class="badge-mark mono">TG</span>
+      <span>TraceGrid Workbench</span>
+      <span class="mono" style="color:#64748B;font-weight:500;font-size:13px;">runs / run-048</span>
+    </div>
+    <div class="top-pills mono">
+      <span class="pill accent">Replay: 12 ms</span>
+      <span class="pill ok">14 / 14 assertions passed</span>
+      <span class="pill">100% local JSONL</span>
+    </div>
+  </div>
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="side-label mono">Recent Local Runs</div>
+      <div class="run-item active">
+        <div class="run-top"><span><span class="dot dot-pass"></span>run-048</span><span class="mono" style="color:#38BDF8">856ms</span></div>
+        <div class="run-meta mono">6 spans · +42 -8 · sha:8f4a2c</div>
+      </div>
+      <div class="run-item">
+        <div class="run-top"><span><span class="dot dot-warn"></span>run-047</span><span class="mono" style="color:#94A3B8">1.14s</span></div>
+        <div class="run-meta mono">8 spans · 1 retry · sha:3c91d0</div>
+      </div>
+      <div class="run-item">
+        <div class="run-top"><span><span class="dot dot-pass"></span>run-046</span><span class="mono" style="color:#94A3B8">792ms</span></div>
+        <div class="run-meta mono">5 spans · +19 -4 · sha:7b02e1</div>
+      </div>
+      <div class="run-item">
+        <div class="run-top"><span><span class="dot dot-pass"></span>run-045</span><span class="mono" style="color:#94A3B8">910ms</span></div>
+        <div class="run-meta mono">6 spans · +27 -11 · sha:1e64ab</div>
+      </div>
+      <div style="margin-top:auto;padding:12px;border-radius:8px;background:#111926;border:1px solid #1E293B;font-size:12px;color:#94A3B8;line-height:1.5;">
+        <div class="mono" style="color:#38BDF8;margin-bottom:4px;">DETERMINISTIC REPLAY</div>
+        Zero external telemetry. Every tool span hashes inputs and outputs locally.
+      </div>
+    </aside>
+    <main class="main">
+      <section class="kpi-row">
+        <div class="kpi-card"><span class="kpi-label">Replay Latency</span><span class="kpi-val mono">12 ms</span><span class="kpi-sub mono">Indexed local JSONL</span></div>
+        <div class="kpi-card"><span class="kpi-label">Tool Spans</span><span class="kpi-val mono">6 / 6</span><span class="kpi-sub mono">0 schema mismatches</span></div>
+        <div class="kpi-card"><span class="kpi-label">Patch Scope</span><span class="kpi-val mono">+42 / -8</span><span class="kpi-sub mono">3 files verified</span></div>
+        <div class="kpi-card"><span class="kpi-label">Cloud Upload</span><span class="kpi-val mono">0 B</span><span class="kpi-sub mono">Offline by default</span></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <span>Execution Timeline — run-048 (Deterministic Replay)</span>
+          <span class="mono" style="color:#38BDF8">Frame 00:00.00 → 00:00.86</span>
+        </div>
+        <div class="timeline-body">
+          <div class="ruler mono"><span>0 ms</span><span>200 ms</span><span>400 ms</span><span>600 ms</span><span>800 ms</span></div>
+          <div class="span-row">
+            <span class="span-name mono">01. read_workspace</span>
+            <div class="span-track"><div class="span-bar bar-blue" style="left:1%;width:9%">read</div></div>
+            <span class="span-dur mono">24 ms</span>
+          </div>
+          <div class="span-row">
+            <span class="span-name mono">02. plan_patch</span>
+            <div class="span-track"><div class="span-bar bar-indigo" style="left:10%;width:22%">plan</div></div>
+            <span class="span-dur mono">188 ms</span>
+          </div>
+          <div class="span-row">
+            <span class="span-name mono">03. apply_diff</span>
+            <div class="span-track"><div class="span-bar bar-blue" style="left:32%;width:12%">write</div></div>
+            <span class="span-dur mono">52 ms</span>
+          </div>
+          <div class="span-row">
+            <span class="span-name mono">04. run_unit_suite</span>
+            <div class="span-track"><div class="span-bar bar-green" style="left:44%;width:42%">14/14 tests passed</div></div>
+            <span class="span-dur mono">540 ms</span>
+          </div>
+          <div class="span-row">
+            <span class="span-name mono">05. verify_checksums</span>
+            <div class="span-track"><div class="span-bar bar-green" style="left:86%;width:11%">sha256</div></div>
+            <span class="span-dur mono">52 ms</span>
+          </div>
+        </div>
+      </section>
+      <section class="inspector">
+        <div class="panel">
+          <div class="panel-head"><span>Span Payload Inspector</span><span class="mono" style="color:#4ADE80">span_04 · ok</span></div>
+          <pre class="mono">{
+  <span class="k">"run_id"</span>: <span class="s">"run-048"</span>,
+  <span class="k">"span_id"</span>: <span class="s">"span_04_run_unit_suite"</span>,
+  <span class="k">"duration_ms"</span>: <span class="n">540</span>,
+  <span class="k">"replay_ms"</span>: <span class="n">12</span>,
+  <span class="k">"assertions_passed"</span>: <span class="n">14</span>,
+  <span class="k">"drift_detected"</span>: <span class="n">false</span>,
+  <span class="k">"snapshot_sha256"</span>: <span class="s">"8f4a2c91e0b7..."</span>
+}</pre>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><span>Verified Patch Diff</span><span class="mono" style="color:#94A3B8">src/replay/engine.mjs</span></div>
+          <pre class="mono"><span class="ctx">@@ -84,6 +84,9 @@ export function replayRun(ledger) {</span><span class="del">-  const index = scanLinear(ledger.events);</span><span class="add">+  const index = buildOffsetIndex(ledger.events);</span><span class="add">+  assertSpanChecksums(index, ledger.digest);</span><span class="ctx">   return {</span><span class="ctx">     spans: index.spans,</span><span class="add">+    replayMs: measureDeterministicMs(index),</span><span class="ctx">     verified: true,</span><span class="ctx">   };</span></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>`;
 
 /** @returns {ShowcaseSpec[]} */
 function buildSpecs() {
@@ -271,6 +461,80 @@ function buildSpecs() {
             url: 'github.com/aircrushin/promptMinder',
             background: '#FAFAFA',
             accentColor: '#18181B',
+          },
+        },
+      ],
+    },
+    {
+      slot: 6,
+      id: 'tracegrid-agent-workflow',
+      aspectRatio: '16:9',
+      screenshotPath: null,
+      uiMockupHtml: TRACEGRID_UI_HTML,
+      posterSec: 11,
+      scenes: [
+        {
+          id: 'brand-reveal',
+          duration: 4,
+          props: {
+            eyebrow: 'AGENT TRACE DEBUGGER',
+            title: 'TraceGrid',
+            subtitle: 'Deterministic local trace replay for multi-step coding agents.',
+            initials: 'TG',
+            background: '#0E141B',
+            accentColor: '#38BDF8',
+          },
+        },
+        {
+          id: 'title-reveal',
+          duration: 4,
+          props: {
+            eyebrow: 'INSPECT EVERY TOOL CALL',
+            title: 'Replay runs. Spot drift fast.',
+            subtitle: 'Compare prompts, latency, and file diffs frame by frame without leaving your machine.',
+            align: 'left',
+            background: '#F4F7FA',
+            accentColor: '#1D4ED8',
+          },
+        },
+        {
+          id: 'product-browser-reveal',
+          duration: 7,
+          props: {
+            eyebrow: 'LOCAL TRACE WORKBENCH',
+            title: 'Every agent turn on one timeline.',
+            subtitle: 'Step backward through tool outputs, patch diffs, and test assertions in milliseconds.',
+            label: 'TraceGrid Workbench',
+            url: 'localhost:7420/runs/run-048',
+            background: '#0E141B',
+            accentColor: '#38BDF8',
+          },
+        },
+        {
+          id: 'metric-count',
+          duration: 5,
+          props: {
+            eyebrow: 'REPLAY LATENCY',
+            title: 'Local snapshots replay in 12 ms.',
+            subtitle: 'Indexed JSONL event logs keep every tool call searchable offline with zero cloud upload.',
+            value: 12,
+            unit: 'ms',
+            delta: '100% local JSONL · Zero cloud upload',
+            background: '#F4F7FA',
+            accentColor: '#1D4ED8',
+          },
+        },
+        {
+          id: 'cta-card',
+          duration: 4,
+          props: {
+            eyebrow: 'FRAMINO ORIGINAL SHOWCASE',
+            title: 'Ship agent tools with clarity.',
+            subtitle: 'Original 1080p workflow launch film authored natively with five MIT components at $0 API spend.',
+            action: 'Open Framino Showcase',
+            url: 'framino · local launch kit',
+            background: '#0E141B',
+            accentColor: '#38BDF8',
           },
         },
       ],
@@ -604,8 +868,58 @@ function probeVideo(mp4Path) {
   };
 }
 
+async function loadPlaywright() {
+  const candidates = [
+    resolve(REPO_ROOT, 'packages', 'openfilm', 'node_modules', 'playwright-core', 'index.mjs'),
+    resolve(REPO_ROOT, 'packages', 'openfilm', 'node_modules', 'playwright-core', 'index.js'),
+    resolve(REPO_ROOT, 'node_modules', 'playwright-core', 'index.mjs'),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return import(pathToFileURL(p).href);
+  }
+  throw new Error('Could not locate playwright-core to render original UI capture.');
+}
+
+function findChromeExecutable() {
+  const localAppData = process.env.LOCALAPPDATA ?? '';
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    localAppData ? join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (p && existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+/** @param {string} html @param {string} outPng */
+async function renderUiMockupPng(html, outPng) {
+  const playwright = await loadPlaywright();
+  const executablePath = findChromeExecutable();
+  const browser = await playwright.chromium.launch({
+    headless: true,
+    executablePath,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 960 }, deviceScaleFactor: 1 });
+    await page.setContent(html, { waitUntil: 'load' });
+    await page.screenshot({ path: outPng, type: 'png' });
+  } finally {
+    await browser.close();
+  }
+}
+
 /** @param {ShowcaseSpec} spec @param {string} workRoot */
-function renderSpec(spec, workRoot) {
+async function renderSpec(spec, workRoot) {
   const projectDir = join(workRoot, spec.id);
   const scenesDir = join(projectDir, 'scenes');
   const assetsDir = join(projectDir, 'assets');
@@ -613,7 +927,10 @@ function renderSpec(spec, workRoot) {
   mkdirSync(assetsDir, { recursive: true });
 
   let relScreenshot = '';
-  if (spec.screenshotPath) {
+  if (spec.uiMockupHtml) {
+    relScreenshot = 'assets/product.png';
+    await renderUiMockupPng(spec.uiMockupHtml, join(projectDir, relScreenshot));
+  } else if (spec.screenshotPath) {
     if (!existsSync(spec.screenshotPath)) {
       throw new Error(`Missing screenshot for slot ${spec.slot} (${spec.id}): ${spec.screenshotPath}`);
     }
@@ -792,7 +1109,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const report = [];
     for (const spec of specs) {
       console.error(`[render-showcase] Rendering slot ${String(spec.slot).padStart(2, '0')} (${spec.id}, ${spec.aspectRatio})...`);
-      const res = renderSpec(spec, workRoot);
+      const res = await renderSpec(spec, workRoot);
       console.error(`[render-showcase] Verified ${res.mediaFile}: ${res.verified.width}x${res.verified.height} ${res.verified.codec} ${res.verified.fps}fps ${res.verified.durationSec}s ${res.verified.bytes}B sha256=${res.verified.sha256.slice(0, 12)}`);
       report.push(res);
     }

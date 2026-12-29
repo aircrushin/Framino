@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { APP_ROOT } from '../config.mjs';
 
 /**
@@ -27,15 +28,66 @@ import { APP_ROOT } from '../config.mjs';
  */
 
 const MEDIA_DIR = join(APP_ROOT, 'public', 'media');
+const BUILD_MANIFEST_PATH = fileURLToPath(new URL('../../dist/showcase-manifest.json', import.meta.url));
 
-/** @param {string} filename */
-function probeLocalMediaFile(filename) {
+/** @type {Map<string, { mtimeMs: number, bytes: number, sha256: string }>} */
+const probeCache = new Map();
+
+/** @type {Map<string, { mediaFile: string, posterFile: string | null, posterExists: boolean, bytes: number, sha256: string }> | null | undefined} */
+let buildManifestCache;
+
+/** @param {string} filename @param {boolean} [bypassCache] */
+function probeLocalMediaFile(filename, bypassCache = false) {
   const fullPath = join(MEDIA_DIR, filename);
   if (!existsSync(fullPath)) return null;
   const st = statSync(fullPath);
   if (!st.isFile() || st.size === 0) return null;
+  if (!bypassCache) {
+    const cached = probeCache.get(fullPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.bytes === st.size) {
+      return { fullPath, bytes: cached.bytes, sha256: cached.sha256 };
+    }
+  }
   const sha256 = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
+  probeCache.set(fullPath, { mtimeMs: st.mtimeMs, bytes: st.size, sha256 });
   return { fullPath, bytes: st.size, sha256 };
+}
+
+/**
+ * Read the build-time verified showcase manifest emitted by `scripts/build.mjs` when static media
+ * files are served directly by CDN and excluded from the serverless function bundle.
+ */
+function loadBuildVerifiedManifest() {
+  if (buildManifestCache !== undefined) return buildManifestCache;
+  if (!existsSync(BUILD_MANIFEST_PATH)) {
+    buildManifestCache = null;
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(BUILD_MANIFEST_PATH, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
+      buildManifestCache = null;
+      return null;
+    }
+    /** @type {Map<string, { mediaFile: string, posterFile: string | null, posterExists: boolean, bytes: number, sha256: string }>} */
+    const map = new Map();
+    for (const item of parsed.entries) {
+      if (item && typeof item.id === 'string' && typeof item.sha256 === 'string' && typeof item.bytes === 'number') {
+        map.set(item.id, {
+          mediaFile: String(item.mediaFile ?? ''),
+          posterFile: typeof item.posterFile === 'string' ? item.posterFile : null,
+          posterExists: Boolean(item.posterExists),
+          bytes: item.bytes,
+          sha256: item.sha256,
+        });
+      }
+    }
+    buildManifestCache = map;
+    return map;
+  } catch {
+    buildManifestCache = null;
+    return null;
+  }
 }
 
 /**
@@ -168,20 +220,28 @@ const RAW_SHOWCASE_SLOTS = Object.freeze([
     reproducibleCommand: 'node apps/web/scripts/render-showcase.mjs --slots 5 --promptminder-img <promptminder-main.png>',
   },
   {
-    id: 'atlast-feature-launch',
+    id: 'tracegrid-agent-workflow',
     slot: 6,
-    title: 'ATLAST Feature Launch Spot',
-    product: 'ATLAST',
-    category: 'Product Launch',
+    title: 'TraceGrid Agent Replay Launch',
+    product: 'TraceGrid',
+    category: 'AI Workflow',
     aspectRatio: /** @type {'16:9'} */ ('16:9'),
-    summary: 'Planned founder launch video showcasing ATLAST product milestones with editable Studio timeline.',
-    productionNotes: 'Pending verified ATLAST product documentation, approved feature copy, and real product UI captures (not present in this local workspace; zero fabricated claims).',
-    componentsUsed: ['brand-manifesto', 'title-reveal', 'product-browser-reveal', 'kpi-bento-grid', 'cta-card'],
-    renderCostLabel: 'Planned: $0 model API spend',
-    mediaFile: null,
-    posterFile: null,
-    expectedMedia: null,
-    reproducibleCommand: 'Pending verified ATLAST product docs and UI screenshots before local openfilm render.',
+    summary: 'Original five-scene 16:9 developer tool launch film for TraceGrid (original showcase concept) demonstrating deterministic local coding-agent trace replay, patch diffs, and offline JSONL inspection.',
+    productionNotes: 'Original Framino showcase concept built natively with the five free MIT Launch Kit components and an original Chromium-rendered workbench frame; rendered locally via openfilm render (1920x1080, 24 fps, H.264 yuv420p) and verified with ffprobe.',
+    componentsUsed: ['brand-reveal', 'title-reveal', 'product-browser-reveal', 'metric-count', 'cta-card'],
+    renderCostLabel: '$0 model API spend (native motion)',
+    mediaFile: 'tracegrid-agent-workflow.mp4',
+    posterFile: 'tracegrid-agent-workflow-poster.jpg',
+    expectedMedia: {
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      durationSec: 24,
+      codec: 'h264',
+      bytes: 1841832,
+      sha256: '0289e41d4dbf82b358051f20d7fabc008e8f9ba3c83d7c64c3a3f63413318cb6',
+    },
+    reproducibleCommand: 'node apps/web/scripts/render-showcase.mjs --slots 6',
   },
   {
     id: 'developer-cli-launch-spot',
@@ -282,25 +342,33 @@ const RAW_SHOWCASE_SLOTS = Object.freeze([
 ]);
 
 /**
- * Resolve all 10 showcase entries, verifying local MP4 presence and SHA-256 on disk.
+ * Resolve all 10 showcase entries, verifying local MP4 presence and SHA-256 on disk
+ * (or against the build-time verified manifest when static media is CDN-hosted on serverless).
  * Never reports an entry as published if its real MP4 file is missing or tampered.
+ * @param {{ verifyDiskOnly?: boolean }} [options]
  * @returns {ShowcaseEntry[]}
  */
-export function getShowcaseEntries() {
+export function getShowcaseEntries(options = {}) {
+  const verifyDiskOnly = Boolean(options.verifyDiskOnly);
+  const mediaDirExists = existsSync(MEDIA_DIR);
+  const buildManifest = !verifyDiskOnly && !mediaDirExists ? loadBuildVerifiedManifest() : null;
+
   return RAW_SHOWCASE_SLOTS.map((slot) => {
-    const probed = slot.mediaFile ? probeLocalMediaFile(slot.mediaFile) : null;
-    const posterExists = slot.posterFile ? existsSync(join(MEDIA_DIR, slot.posterFile)) : false;
+    const probed = slot.mediaFile ? probeLocalMediaFile(slot.mediaFile, verifyDiskOnly) : null;
+    const manifestItem = !probed && buildManifest ? buildManifest.get(slot.id) ?? null : null;
+    const posterExists = slot.posterFile
+      ? (probed ? existsSync(join(MEDIA_DIR, slot.posterFile)) : Boolean(manifestItem?.posterExists))
+      : false;
 
     let isPublished = false;
     /** @type {ShowcaseEntry['verifiedMedia']} */
     let verifiedMedia = null;
 
-    if (probed) {
-      if (slot.expectedMedia) {
-        if (probed.sha256 === slot.expectedMedia.sha256 && probed.bytes === slot.expectedMedia.bytes) {
-          isPublished = true;
-          verifiedMedia = { ...slot.expectedMedia };
-        }
+    if (slot.expectedMedia) {
+      const candidate = probed ?? (manifestItem && manifestItem.mediaFile === slot.mediaFile ? manifestItem : null);
+      if (candidate && candidate.sha256 === slot.expectedMedia.sha256 && candidate.bytes === slot.expectedMedia.bytes) {
+        isPublished = true;
+        verifiedMedia = { ...slot.expectedMedia };
       }
     }
 
@@ -325,8 +393,9 @@ export function getShowcaseEntries() {
   });
 }
 
-export function getShowcaseSummary() {
-  const entries = getShowcaseEntries();
+/** @param {{ verifyDiskOnly?: boolean }} [options] */
+export function getShowcaseSummary(options = {}) {
+  const entries = getShowcaseEntries(options);
   const published = entries.filter((e) => e.status === 'published');
   const pending = entries.filter((e) => e.status === 'pending_render');
   return {

@@ -12,7 +12,7 @@ This application lives strictly inside `apps/web/` and consumes `skills/framino-
 | `/` | English-first landing page, real rendered 16:9 & 9:16 showcase videos, local workflow walkthrough, Free vs. Launch Kit ($29) overview |
 | `/skills` | Filterable & searchable 30-component Skills catalog (6 categories, Free MIT vs. Launch Kit paid access) |
 | `/skills/[slug]` | Component parameter inspector, deterministic `window.film.frame(t)` live preview for the 5 free components, copyable install instructions, gated spec view for the 25 Launch Kit components |
-| `/showcase` | Honest 10-slot showcase ledger: 9 verified local 1080p MP4 renders (`ffprobe` + SHA-256 checked) and 1 explicit `pending_render` slot (Slot 06 ATLAST) |
+| `/showcase` | Verified 10-slot showcase ledger: 10/10 real local 1080p MP4 renders (`ffprobe` + SHA-256 checked, including Slot 06 `tracegrid-agent-workflow`) |
 | `/pricing` | Launch tiers only: **Free ($0 MIT)** and **Launch Kit ($29 one-time)**, with Creator Kit ($39), Ads Kit ($49), All Access ($79/yr), and AI Credits clearly marked deferred and unpurchasable |
 | `/docs` | Step-by-step setup guide for Codex, Claude Code, Framino Studio, local 1080p `ffprobe` verification, offline Launch Kit installation, and BYOK spending guard |
 | `/launch` | Campaign landing & copy drafts with UTM builders for Product Hunt, Hacker News, X, and Reddit |
@@ -63,7 +63,7 @@ See `apps/web/.env.example` for the tracked template. Never commit `.env` or `.e
 | --- | --- | --- | --- |
 | `PORT` | `4173` | Optional | HTTP server bind port (`0` selects an ephemeral port in tests) |
 | `HOST` | `127.0.0.1` | Optional | HTTP server bind interface |
-| `FRAMINO_PUBLIC_URL` | `http://<HOST>:<PORT>` | Yes | Canonical origin for SEO tags, sitemap, OG cards, checkout redirects, and signed download links |
+| `FRAMINO_PUBLIC_URL` | `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL` / request `Host` / `http://<HOST>:<PORT>` | Yes | Canonical origin for SEO tags, sitemap, OG cards, checkout redirects, and signed download links |
 | `FRAMINO_PAYMENT_MODE` | `disabled` | Yes (`live`) | `disabled`, `test`, or `live`. Defaults to `disabled` so live charging cannot turn on accidentally |
 | `FRAMINO_PAYMENT_PROVIDER` | `sandbox` (non-live) / `stripe` (live) | Yes (`stripe` or `lemonsqueezy`) | Payment adapter (`sandbox` is rejected in `live` mode) |
 | `FRAMINO_ALLOW_LIVE_PAYMENTS` | `false` | Yes (`true`) | Explicit kill-switch required alongside `FRAMINO_PAYMENT_MODE=live`; keep `false` until all 10 release gates pass |

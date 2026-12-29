@@ -144,15 +144,35 @@ export function renderRobotsTxt(publicUrl) {
   ].join('\n');
 }
 
+/** @param {string | undefined} publicUrl */
+function resolveOgBadgeLabel(publicUrl) {
+  if (!publicUrl) return 'framino';
+  try {
+    const parsed = new URL(publicUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return 'framino';
+    }
+    return host.slice(0, 28);
+  } catch {
+    return 'framino';
+  }
+}
+
 /**
  * Render a crisp, brand-calibrated SVG Open Graph social card (1200x630).
  * Zero gradients, zero glows: Warm Cream + Forest Green + Sage Green registration marks.
- * @param {{ title: string, subtitle: string, kicker: string }} opts
+ * @param {{ title: string, subtitle: string, kicker: string, publicUrl?: string }} opts
  */
-export function renderOgCardSvg({ title, subtitle, kicker }) {
+export function renderOgCardSvg({ title, subtitle, kicker, publicUrl }) {
   const safeTitle = escapeXml(title.slice(0, 62));
   const safeSub = escapeXml(subtitle.slice(0, 110));
   const safeKicker = escapeXml(kicker.slice(0, 52));
+  const badgeLabel = resolveOgBadgeLabel(publicUrl);
+  const safeBadge = escapeXml(badgeLabel);
+  const badgeWidth = Math.min(276, Math.max(132, badgeLabel.length * 10 + 36));
+  const badgeX = 1088 - badgeWidth;
+  const badgeCenterX = Math.round(badgeX + badgeWidth / 2);
   const published = getShowcaseEntries().filter((e) => e.status === 'published').length;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${safeTitle}">
@@ -171,8 +191,8 @@ export function renderOgCardSvg({ title, subtitle, kicker }) {
   <rect x="86" y="448" width="1028" height="92" fill="#181A19" rx="4"/>
   <text x="116" y="486" font-family="'IBM Plex Mono', monospace" font-size="16" fill="#8BA58E">AGENT-NATIVE VIDEO CREATION TOOLKIT</text>
   <text x="116" y="516" font-family="'IBM Plex Sans', Inter, sans-serif" font-size="18" fill="#E5E8E4">Codex &amp; Claude Code · Editable OpenFilm Studio · Local 1080p MP4 (${published} verified showcase films)</text>
-  <rect x="946" y="468" width="142" height="52" rx="3" fill="#64836D"/>
-  <text x="1017" y="500" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="16" font-weight="500" fill="#F5F7F1">framino.dev</text>
+  <rect x="${badgeX}" y="468" width="${badgeWidth}" height="52" rx="3" fill="#64836D"/>
+  <text x="${badgeCenterX}" y="500" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="15" font-weight="500" fill="#F5F7F1">${safeBadge}</text>
 </svg>
 `;
 }

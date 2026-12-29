@@ -1,11 +1,11 @@
 // @ts-check
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APP_ROOT, loadConfig } from '../src/config.mjs';
+import { APP_ROOT, loadConfig, resolvePublicUrl } from '../src/config.mjs';
 import { createWebApp } from '../src/app.mjs';
 import { getMotionProtocol, renderComponentPreview } from '../src/catalog/protocol-consumer.mjs';
 import { getAllCatalogEntries, getCatalogStats } from '../src/catalog/skills-catalog.mjs';
@@ -69,12 +69,12 @@ test('shared motion protocol consumer exposes 5 free live components and 30 cata
   }
 });
 
-test('showcase ledger verifies real MP4 renders on disk, aligns canonical component IDs, and separates pending_render slots transparently', () => {
-  const summary = getShowcaseSummary();
+test('showcase ledger verifies all 10 real MP4 renders on disk and aligns canonical component IDs', () => {
+  const summary = getShowcaseSummary({ verifyDiskOnly: true });
   const canonicalSlugs = new Set(getAllCatalogEntries().map((e) => e.slug));
   assert.equal(summary.totalSlots, 10);
-  assert.equal(summary.publishedCount, 9);
-  assert.equal(summary.pendingCount, 1);
+  assert.equal(summary.publishedCount, 10);
+  assert.equal(summary.pendingCount, 0);
   for (const entry of summary.entries) {
     for (const slug of entry.componentsUsed) {
       assert.ok(canonicalSlugs.has(slug), `Slot ${entry.slot} uses non-canonical component slug: ${slug}`);
@@ -88,11 +88,13 @@ test('showcase ledger verifies real MP4 renders on disk, aligns canonical compon
     assert.ok(entry.videoPath?.endsWith('.mp4'));
     assert.ok(entry.posterPath?.endsWith('-poster.jpg'));
   }
-  for (const entry of summary.pending) {
-    assert.equal(entry.status, 'pending_render');
-    assert.equal(entry.videoPath, null);
-    assert.equal(entry.verifiedMedia, null);
-  }
+  const slot6 = summary.entries.find((e) => e.slot === 6);
+  assert.equal(slot6?.id, 'tracegrid-agent-workflow');
+  assert.equal(slot6?.status, 'published');
+  assert.equal(slot6?.verifiedMedia?.width, 1920);
+  assert.equal(slot6?.verifiedMedia?.height, 1080);
+  assert.equal(slot6?.verifiedMedia?.fps, 24);
+  assert.equal(slot6?.verifiedMedia?.durationSec, 24);
 });
 
 test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and JSON-LD', async () => {
@@ -105,7 +107,7 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
       { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview'] },
       { path: '/skills/command-palette-demo', titleIncludes: 'Command Palette Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
       { path: '/skills/code-snippet-reveal', titleIncludes: 'Code Snippet Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
-      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'livedrop-product-launch.mp4', 'sera-product-walkthrough.mp4', 'promptminder-changelog-reel.mp4', 'developer-cli-launch-spot.mp4', 'mobile-vertical-onboarding.mp4', 'metrics-milestone-update.mp4', 'mixed-media-byok-commercial.mp4', 'Pending real render'] },
+      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'livedrop-product-launch.mp4', 'sera-product-walkthrough.mp4', 'promptminder-changelog-reel.mp4', 'tracegrid-agent-workflow.mp4', 'developer-cli-launch-spot.mp4', 'mobile-vertical-onboarding.mp4', 'metrics-milestone-update.mp4', 'mixed-media-byok-commercial.mp4', '10/10 published real renders'] },
       { path: '/pricing', titleIncludes: 'Pricing', jsonLdType: 'Product', mustContain: ['$29', 'Launch Kit', 'Creator Kit', 'Ads Kit', 'All Access'] },
       { path: '/docs', titleIncludes: 'Documentation', jsonLdType: 'HowTo', mustContain: ['Codex', 'Claude Code', 'openfilm'] },
       { path: '/launch', titleIncludes: 'Launch', jsonLdType: 'BreadcrumbList', mustContain: ['Product Hunt', 'Hacker News', 'utm_source='] },
@@ -123,6 +125,7 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
       assert.match(html, /property="og:title"/);
       assert.match(html, /property="og:image" content="https:\/\/framino\.dev\/og\//);
       assert.match(html, /name="twitter:card" content="summary_large_image"/);
+      assert.ok(!html.toLowerCase().includes('openfilm.dev'), `${check.path} must never link to openfilm.dev`);
       assert.ok(html.includes(check.titleIncludes), `${check.path} should include ${check.titleIncludes}`);
       for (const needle of check.mustContain) {
         assert.ok(html.includes(needle), `${check.path} missing expected content: ${needle}`);
@@ -217,13 +220,79 @@ test('SEO endpoints (robots.txt, sitemap.xml, Open Graph SVGs) and preview/stati
   }
 });
 
-test('dist/public build output exists with SEO files and OG cards', () => {
+test('public URL resolution prioritizes FRAMINO_PUBLIC_URL, Vercel production/preview URLs, then request Host / local fallback', async () => {
+  assert.deepEqual(
+    resolvePublicUrl({ FRAMINO_PUBLIC_URL: 'https://custom.example.com/', VERCEL_PROJECT_PRODUCTION_URL: 'framino.vercel.app', VERCEL_URL: 'framino-abc.vercel.app' }),
+    { url: 'https://custom.example.com', configured: true },
+  );
+  assert.deepEqual(
+    resolvePublicUrl({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'framino.vercel.app', VERCEL_URL: 'framino-abc.vercel.app' }),
+    { url: 'https://framino.vercel.app', configured: true },
+  );
+  assert.deepEqual(
+    resolvePublicUrl({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_PROJECT_PRODUCTION_URL: 'framino.vercel.app', VERCEL_URL: 'framino-preview-123.vercel.app' }),
+    { url: 'https://framino-preview-123.vercel.app', configured: true },
+  );
+  assert.deepEqual(
+    resolvePublicUrl({}, '127.0.0.1', 4173),
+    { url: 'http://127.0.0.1:4173', configured: false },
+  );
+
+  // Vercel-deployed config derives canonical, OG, sitemap, robots, and OG SVG badge from Vercel URL with zero openfilm.dev references.
+  const vercelSrv = await startTestServer({
+    FRAMINO_PUBLIC_URL: '',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_PROJECT_PRODUCTION_URL: 'framino.vercel.app',
+    VERCEL_URL: 'framino-abc.vercel.app',
+  });
+  try {
+    const homeHtml = await (await fetch(`${vercelSrv.baseUrl}/`)).text();
+    assert.match(homeHtml, /<link rel="canonical" href="https:\/\/framino\.vercel\.app">/);
+    assert.match(homeHtml, /property="og:url" content="https:\/\/framino\.vercel\.app"/);
+    assert.ok(!homeHtml.toLowerCase().includes('openfilm.dev'));
+
+    const robotsText = await (await fetch(`${vercelSrv.baseUrl}/robots.txt`)).text();
+    assert.match(robotsText, /Sitemap: https:\/\/framino\.vercel\.app\/sitemap\.xml/);
+    assert.ok(!robotsText.toLowerCase().includes('openfilm.dev'));
+
+    const ogSvg = await (await fetch(`${vercelSrv.baseUrl}/og/home.svg`)).text();
+    assert.ok(ogSvg.includes('framino.vercel.app'), 'OG SVG badge should reflect deployed Vercel host');
+    assert.ok(!ogSvg.toLowerCase().includes('openfilm.dev'));
+  } finally {
+    await vercelSrv.close();
+  }
+
+  // Local unconfigured server falls back to validated request Host header.
+  const localSrv = await startTestServer({ FRAMINO_PUBLIC_URL: '' });
+  try {
+    const html = await new Promise((resolveBody, rejectBody) => {
+      const parsed = new URL(`${localSrv.baseUrl}/`);
+      const req = httpRequest(
+        { hostname: parsed.hostname, port: parsed.port, path: '/', headers: { Host: 'localhost:4173' } },
+        (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => { body += chunk; });
+          res.on('end', () => resolveBody(body));
+        },
+      );
+      req.on('error', rejectBody);
+      req.end();
+    });
+    assert.match(html, /<link rel="canonical" href="http:\/\/localhost:4173">/);
+  } finally {
+    await localSrv.close();
+  }
+});
+
+test('dist/public build output exists with SEO files, OG cards, and all 10 verified MP4s', () => {
   const distDir = join(APP_ROOT, 'dist', 'public');
   if (!existsSync(distDir)) {
     // Only assert if build has already run in this environment
     return;
   }
-  for (const rel of ['styles/framino.css', 'js/site.js', 'sitemap.xml', 'robots.txt', 'og/home.svg', 'media/framino-launch-16x9.mp4']) {
+  for (const rel of ['styles/framino.css', 'js/site.js', 'sitemap.xml', 'robots.txt', 'og/home.svg', 'media/framino-launch-16x9.mp4', 'media/tracegrid-agent-workflow.mp4', 'media/tracegrid-agent-workflow-poster.jpg']) {
     assert.ok(existsSync(join(distDir, rel)), `dist/public missing ${rel}`);
   }
 });

@@ -21,9 +21,6 @@ function getApp() {
       env.FRAMINO_DATA_DIR = join(tmpdir(), 'framino-web-data');
     }
   }
-  if (env.VERCEL_URL && !env.FRAMINO_PUBLIC_URL) {
-    env.FRAMINO_PUBLIC_URL = `https://${env.VERCEL_URL}`;
-  }
   const config = loadConfig(env);
   cachedApp = createWebApp({ config });
   return cachedApp;

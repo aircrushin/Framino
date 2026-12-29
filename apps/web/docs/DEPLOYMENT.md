@@ -255,10 +255,12 @@ node skills/framino-launch/launch.mjs templates
 
 Without `DATABASE_URL`, `VERCEL=1` forces `FRAMINO_PAYMENT_MODE=disabled` and disables `/api/auth/*` and `/api/webhooks/*` (`503`) so multi-instance serverless workers can never diverge on local JSON files. Once `DATABASE_URL` is configured (PostgreSQL store adapter active), Vercel instances share commerce state safely.
 
-- **Root Directory**: `apps/web`
+- **Root Directory**: `apps/web` (with monorepo source files outside Root Directory enabled so `skills/framino-launch/motion.mjs` resolves read-only)
 - **Framework Preset**: `Other` (`"framework": null` in `vercel.json`)
-- **Build Command**: `node scripts/build.mjs`
+- **Build Command**: `node scripts/build.mjs` (verifies all 10 showcase MP4s on disk, emits `dist/showcase-manifest.json`, and builds `dist/public`)
 - **Output Directory**: `dist/public`
+- **Function Bundle**: `api/index.mjs` includes `dist/showcase-manifest.json` and excludes `public/**` / `dist/public/**` so the 10 showcase MP4s serve directly from Vercel CDN with `200`/`206` byte-range streaming while keeping the serverless function lightweight.
+- **Canonical Origin**: Resolved in strict priority order: `FRAMINO_PUBLIC_URL` → `VERCEL_PROJECT_PRODUCTION_URL` (or `VERCEL_URL` on preview deployments) → validated request `Host` → `http://<HOST>:<PORT>`.
 - **Rewrites**: Dynamic HTML, SEO, OG, and `/api/*` routes rewrite to `/api/index.mjs`; static assets (`/styles/*`, `/js/*`, `/fonts/*`, `/media/*`, `/brand/*`) serve directly from `dist/public`.
 
 ### Provider Webhook Endpoint Paths

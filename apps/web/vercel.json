@@ -1,8 +1,24 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "installCommand": "node -v",
   "buildCommand": "node scripts/build.mjs",
   "outputDirectory": "dist/public",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "dist/showcase-manifest.json",
+      "excludeFiles": "{public,dist/public,test,docs,migrations}/**"
+    }
+  },
+  "headers": [
+    {
+      "source": "/media/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.mjs" },
     { "source": "/skills/(.*)", "destination": "/api/index.mjs" },

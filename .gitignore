@@ -21,6 +21,9 @@ dist/
 .DS_Store
 *.log
 
+# Vercel local CLI metadata and build output
+.vercel/
+
 # Framino: this workspace's own notes and agent state, never shipped
 .workbuddy/
 .perch/

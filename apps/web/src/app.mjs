@@ -319,6 +319,27 @@ function clientAddress(req, trustedProxies) {
   return peer.slice(0, 64);
 }
 
+const SAFE_HOST_RE = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
+
+/**
+ * Resolve the public origin for a request. Explicit env configuration (FRAMINO_PUBLIC_URL,
+ * VERCEL_PROJECT_PRODUCTION_URL, or VERCEL_URL) always wins; only when none is set do we fall
+ * back to a validated Host header (e.g., local dev on localhost vs 127.0.0.1).
+ * @param {IncomingMessage} req
+ * @param {WebConfig} config
+ */
+function resolveRequestPublicUrl(req, config) {
+  if (config.publicUrlConfigured) return config.publicUrl;
+  const hostHeader = headerValue(req.headers.host);
+  if (!hostHeader || !SAFE_HOST_RE.test(hostHeader)) return config.publicUrl;
+  const peer = normalizeIp(req.socket?.remoteAddress ?? '');
+  const forwardedProto = peer && isTrustedProxy(peer, config.trustedProxies)
+    ? headerValue(req.headers['x-forwarded-proto']).split(',')[0]?.trim().toLowerCase()
+    : '';
+  const proto = forwardedProto === 'https' ? 'https' : 'http';
+  return `${proto}://${hostHeader}`;
+}
+
 /** @param {string} value */
 function safeDecode(value) {
   try {
@@ -417,13 +438,18 @@ export function createWebApp(options = {}) {
         return;
       }
 
+      const requestPublicUrl = resolveRequestPublicUrl(req, config);
+      const requestConfig = requestPublicUrl === config.publicUrl
+        ? config
+        : Object.freeze({ ...config, publicUrl: requestPublicUrl });
+
       // 2. SEO & dynamic Open Graph cards
       if (method === 'GET' && pathname === '/robots.txt') {
-        sendRaw(res, 200, 'text/plain; charset=utf-8', renderRobotsTxt(config.publicUrl), 'public, max-age=3600');
+        sendRaw(res, 200, 'text/plain; charset=utf-8', renderRobotsTxt(requestPublicUrl), 'public, max-age=3600');
         return;
       }
       if (method === 'GET' && pathname === '/sitemap.xml') {
-        sendRaw(res, 200, 'application/xml; charset=utf-8', renderSitemapXml(config.publicUrl), 'public, max-age=3600');
+        sendRaw(res, 200, 'application/xml; charset=utf-8', renderSitemapXml(requestPublicUrl), 'public, max-age=3600');
         return;
       }
       if (method === 'GET' && pathname.startsWith('/og/') && pathname.endsWith('.svg')) {
@@ -432,7 +458,7 @@ export function createWebApp(options = {}) {
           sendJson(res, 400, { error: 'Malformed request path.' });
           return;
         }
-        const svg = renderOgCardSvg(resolveOgMeta(slug));
+        const svg = renderOgCardSvg({ ...resolveOgMeta(slug), publicUrl: requestPublicUrl });
         sendRaw(res, 200, 'image/svg+xml; charset=utf-8', svg, 'public, max-age=3600');
         return;
       }
@@ -581,7 +607,7 @@ export function createWebApp(options = {}) {
           sendJson(res, 200, {
             assets: LAUNCH_CHANNEL_ASSETS.map((asset) => ({
               ...asset,
-              utmUrl: buildUtmUrl(config.publicUrl, asset),
+              utmUrl: buildUtmUrl(requestPublicUrl, asset),
             })),
           }, { noStore: false });
           return;
@@ -917,60 +943,60 @@ export function createWebApp(options = {}) {
       const signedInEmail = auth?.email ?? null;
 
       if (pathname === '/') {
-        sendHtml(res, 200, renderHomePage({ config, signedInEmail }));
+        sendHtml(res, 200, renderHomePage({ config: requestConfig, signedInEmail }));
         return;
       }
       if (pathname === '/skills') {
-        sendHtml(res, 200, renderSkillsPage({ config, searchParams: url.searchParams, signedInEmail }));
+        sendHtml(res, 200, renderSkillsPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail }));
         return;
       }
       if (pathname.startsWith('/skills/')) {
         const slug = safeDecode(pathname.slice('/skills/'.length));
         if (slug == null) {
-          sendHtml(res, 400, renderNotFoundPage(config, pathname, signedInEmail));
+          sendHtml(res, 400, renderNotFoundPage(requestConfig, pathname, signedInEmail));
           return;
         }
-        const html = renderSkillDetailPage({ config, slug, signedInEmail });
+        const html = renderSkillDetailPage({ config: requestConfig, slug, signedInEmail });
         if (!html) {
-          sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
+          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail));
           return;
         }
         sendHtml(res, 200, html);
         return;
       }
       if (pathname === '/showcase') {
-        sendHtml(res, 200, renderShowcasePage({ config, signedInEmail }));
+        sendHtml(res, 200, renderShowcasePage({ config: requestConfig, signedInEmail }));
         return;
       }
       if (pathname === '/pricing') {
-        sendHtml(res, 200, renderPricingPage({ config, searchParams: url.searchParams, signedInEmail }));
+        sendHtml(res, 200, renderPricingPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail }));
         return;
       }
       if (pathname === '/docs') {
-        sendHtml(res, 200, renderDocsPage({ config, signedInEmail }));
+        sendHtml(res, 200, renderDocsPage({ config: requestConfig, signedInEmail }));
         return;
       }
       if (pathname === '/account') {
-        const accountHtml = await renderAccountPage({ config, store, artifactStorage, searchParams: url.searchParams, signedInEmail });
+        const accountHtml = await renderAccountPage({ config: requestConfig, store, artifactStorage, searchParams: url.searchParams, signedInEmail });
         sendHtml(res, 200, accountHtml, { noStore: true });
         return;
       }
       if (pathname === '/launch') {
-        sendHtml(res, 200, renderLaunchHubPage({ config, analytics, signedInEmail }));
+        sendHtml(res, 200, renderLaunchHubPage({ config: requestConfig, analytics, signedInEmail }));
         return;
       }
       if (pathname === '/checkout/test') {
         if (config.paymentMode !== 'test' || config.paymentProvider !== 'sandbox') {
-          sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail), { noStore: true });
+          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail), { noStore: true });
           return;
         }
         const sessionId = url.searchParams.get('session_id') ?? '';
-        const testCheckoutHtml = await renderTestCheckoutPage({ config, store, sessionId, signedInEmail });
+        const testCheckoutHtml = await renderTestCheckoutPage({ config: requestConfig, store, sessionId, signedInEmail });
         sendHtml(res, 200, testCheckoutHtml, { noStore: true });
         return;
       }
 
-      sendHtml(res, 404, renderNotFoundPage(config, pathname, signedInEmail));
+      sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail));
     } catch (err) {
       if (err instanceof PaymentError || err instanceof DistributionError || err instanceof ArtifactStorageError || err instanceof EmailDeliveryError) {
         sendJson(res, err.statusCode, { error: err.message, code: err.code });

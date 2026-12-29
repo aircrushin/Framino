@@ -103,8 +103,8 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
         Every published showcase item requires an actual local MP4 file verified by ffprobe and SHA-256 checksum. Slots without a completed render stay explicitly marked pending. Zero synthetic thumbnails, zero fabricated testimonials.
       </p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px;">
-        <span class="pill pill-live">${summary.publishedCount} published real renders</span>
-        <span class="pill pill-pending">${summary.pendingCount} pending real renders</span>
+        <span class="pill pill-live">${summary.publishedCount}/${summary.totalSlots} published real renders</span>
+        ${summary.pendingCount > 0 ? `<span class="pill pill-pending">${summary.pendingCount} pending real renders</span>` : ''}
         <span class="pill pill-neutral">${summary.totalSlots} total launch showcase slots</span>
       </div>
     </div>
@@ -147,7 +147,9 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     publicUrl: config.publicUrl,
     path: '/showcase',
     title: 'Showcase: Real Rendered Films | Framino',
-    description: `Watch real 1080p launch videos built with Framino (${summary.publishedCount} published verified renders, ${summary.pendingCount} slots pending real render).`,
+    description: summary.pendingCount === 0
+      ? `Watch all ${summary.publishedCount} real 1080p launch videos built with Framino (${summary.publishedCount}/${summary.totalSlots} verified local renders).`
+      : `Watch real 1080p launch videos built with Framino (${summary.publishedCount} published verified renders, ${summary.pendingCount} slots pending real render).`,
     ogImageSlug: 'showcase',
     jsonLd: [
       buildBreadcrumbJsonLd(config.publicUrl, [
