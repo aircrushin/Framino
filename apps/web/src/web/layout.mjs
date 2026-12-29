@@ -1,7 +1,8 @@
 // @ts-check
 /**
  * Shared HTML layout shell, strict HTML escaping, SEO/OpenGraph/hreflang/JSON-LD injection,
- * language switcher (desktop + mobile), and consistent Framino navigation & footer across all routes.
+ * language switcher (desktop + mobile), copy toast, cinema lightbox shell, and consistent
+ * Framino navigation & footer across all routes.
  */
 
 import {
@@ -86,7 +87,10 @@ export function renderLayout({
     },
     { href: '/launch', label: m.nav.launchAssets },
   ]
-    .map((item) => `<a href="${item.href}">${esc(item.label)}</a>`)
+    .map((item) => {
+      const active = currentPath === item.href || (item.href !== '/' && currentPath.startsWith(item.href + '/'));
+      return `<a class="mobile-nav-item${active ? ' is-active' : ''}" href="${item.href}"${active ? ' aria-current="page"' : ''}><span>${esc(item.label)}</span><span class="mobile-nav-arrow" aria-hidden="true">&#8594;</span></a>`;
+    })
     .join('');
 
   const desktopLangSwitcher = renderLanguageSwitcher({
@@ -109,16 +113,16 @@ export function renderLayout({
     modeRibbon = `
       <div class="mode-ribbon" role="status">
         <div class="container mode-ribbon-inner">
-          <span>${esc(m.ribbon.testModeLead)} <strong>${esc(fmt(m.ribbon.testModeStrong, { provider: config.paymentProvider }))}</strong>${esc(m.ribbon.testModeTail)}</span>
-          <a href="/pricing">${esc(m.ribbon.testModeLink)}</a>
+          <span class="mode-ribbon-text"><span class="mode-ribbon-dot" aria-hidden="true"></span><span>${esc(m.ribbon.testModeLead)} <strong>${esc(fmt(m.ribbon.testModeStrong, { provider: config.paymentProvider }))}</strong>${esc(m.ribbon.testModeTail)}</span></span>
+          <a class="mode-ribbon-link" href="/pricing">${esc(m.ribbon.testModeLink)} <span aria-hidden="true">&#8594;</span></a>
         </div>
       </div>`;
   } else if (config.paymentMode === 'disabled') {
     modeRibbon = `
       <div class="mode-ribbon" role="status">
         <div class="container mode-ribbon-inner">
-          <span>${esc(m.ribbon.disabledText)}</span>
-          <a href="/docs">${esc(m.ribbon.disabledLink)}</a>
+          <span class="mode-ribbon-text"><span class="mode-ribbon-dot" aria-hidden="true"></span><span>${esc(m.ribbon.disabledText)}</span></span>
+          <a class="mode-ribbon-link" href="/docs">${esc(m.ribbon.disabledLink)} <span aria-hidden="true">&#8594;</span></a>
         </div>
       </div>`;
   }
@@ -159,8 +163,8 @@ export function renderLayout({
   <meta name="twitter:title" content="${esc(seo.title)}">
   <meta name="twitter:description" content="${esc(seo.description)}">
   <meta name="twitter:image" content="${esc(seo.ogImage)}">
-  <meta name="theme-color" content="#F5F7F1">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2334483A'/%3E%3Cg fill='none' stroke='%23F5F7F1' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M13 25V11a3 3 0 0 1 3-3h2'/%3E%3Cpath d='M10 16h8'/%3E%3C/g%3E%3C/svg%3E">
+  <meta name="theme-color" content="#F5F6F0">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231C2A21'/%3E%3Cg fill='none' stroke='%23F5F6F0' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M13 25V11a3 3 0 0 1 3-3h2'/%3E%3Cpath d='M10 16h8'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="preload" href="/fonts/ibm-plex-sans-latin-var.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles/framino.css">
   ${jsonLdScripts}
@@ -170,24 +174,29 @@ export function renderLayout({
   ${modeRibbon}
   <header class="site-header">
     <div class="container nav-bar">
-      <a class="brand-link" href="/" aria-label="${esc(m.common.homeAria)}">
-        <img src="/brand/logo-light.svg" alt="Framino" width="114" height="26">
-      </a>
-      <nav class="nav-links" aria-label="${esc(m.common.primaryNavAria)}">
-        ${navHtml}
-      </nav>
+      <div class="nav-left">
+        <a class="brand-link" href="/" aria-label="${esc(m.common.homeAria)}">
+          <img src="/brand/logo-light.svg" alt="Framino" width="112" height="26">
+        </a>
+        <nav class="nav-links" aria-label="${esc(m.common.primaryNavAria)}">
+          ${navHtml}
+        </nav>
+      </div>
       <div class="nav-actions">
         ${desktopLangSwitcher}
-        <a class="nav-link" href="/account"${currentPath === '/account' ? ' aria-current="page"' : ''}>${esc(signedInEmail ? m.nav.account : m.nav.signIn)}</a>
+        <a class="nav-link nav-account-link" href="/account"${currentPath === '/account' ? ' aria-current="page"' : ''}>${esc(signedInEmail ? m.nav.account : m.nav.signIn)}</a>
         <a class="btn btn-primary btn-sm" href="/pricing">${esc(m.nav.ctaLaunchKit)}</a>
       </div>
-      <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-nav" aria-label="${esc(m.common.toggleNavAria)}">
-        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-          <line x1="3" y1="6" x2="17" y2="6"/>
-          <line x1="3" y1="10" x2="17" y2="10"/>
-          <line x1="3" y1="14" x2="17" y2="14"/>
-        </svg>
-      </button>
+      <div class="nav-mobile-right">
+        <a class="btn btn-primary btn-sm nav-mobile-cta" href="/pricing">${esc(m.nav.ctaLaunchKit)}</a>
+        <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-nav" aria-label="${esc(m.common.toggleNavAria)}">
+          <svg class="nav-toggle-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="3" y1="6" x2="17" y2="6"/>
+            <line x1="3" y1="10" x2="17" y2="10"/>
+            <line x1="3" y1="14" x2="17" y2="14"/>
+          </svg>
+        </button>
+      </div>
     </div>
     <div class="mobile-drawer" id="mobile-nav" data-mobile-drawer>
       <div class="container mobile-drawer-links">
@@ -207,11 +216,11 @@ export function renderLayout({
   <footer class="site-footer">
     <div class="container">
       <div class="footer-grid">
-        <div>
+        <div class="footer-brand-col">
           <a class="brand-link" href="/">
-            <img src="/brand/logo-light.svg" alt="Framino" width="114" height="26">
+            <img src="/brand/logo-light.svg" alt="Framino" width="112" height="26">
           </a>
-          <p style="margin-top: 14px; font-size: 14.5px; color: var(--ink-secondary); max-width: 34ch;">
+          <p class="footer-tagline">
             ${esc(m.footer.tagline)}
           </p>
         </div>
@@ -245,10 +254,41 @@ export function renderLayout({
       </div>
       <div class="footer-bottom">
         <span>${esc(m.footer.legalLine)}</span>
-        <span class="mono">${esc(fmt(m.footer.keyFingerprint, { fingerprint: config.licenseKeyFingerprint }))}</span>
+        <span class="mono footer-fingerprint">${esc(fmt(m.footer.keyFingerprint, { fingerprint: config.licenseKeyFingerprint }))}</span>
       </div>
     </div>
   </footer>
+
+  <div class="copy-toast" role="status" aria-live="polite" data-copy-toast hidden></div>
+
+  <div class="cinema-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" data-cinema-lightbox hidden>
+    <div class="cinema-lightbox-backdrop" data-lightbox-close></div>
+    <div class="cinema-lightbox-dialog">
+      <div class="cinema-lightbox-head">
+        <div class="cinema-lightbox-title-wrap">
+          <span class="screening-dot" aria-hidden="true"></span>
+          <h2 id="lightbox-title" class="cinema-lightbox-title" data-lightbox-title></h2>
+          <span class="cinema-lightbox-meta mono" data-lightbox-meta></span>
+        </div>
+        <button type="button" class="cinema-lightbox-close" data-lightbox-close aria-label="${esc(m.common.closeLightbox)}">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="5" y1="5" x2="15" y2="15"/>
+            <line x1="15" y1="5" x2="5" y2="15"/>
+          </svg>
+        </button>
+      </div>
+      <div class="cinema-lightbox-stage">
+        <div class="cinema-lightbox-frame" data-lightbox-frame>
+          <video controls playsinline preload="metadata" data-lightbox-video></video>
+        </div>
+      </div>
+      <div class="cinema-lightbox-foot" data-lightbox-foot hidden>
+        <code class="cinema-lightbox-cmd" data-lightbox-cmd></code>
+        <button type="button" class="btn btn-outline-dark btn-sm" data-lightbox-copy data-copy-text="">${esc(m.common.copyCommand)}</button>
+      </div>
+    </div>
+  </div>
+
   <script type="application/json" id="framino-i18n">${safeJsonLd(m.client)}</script>
   <script src="/js/site.js" defer></script>
 </body>

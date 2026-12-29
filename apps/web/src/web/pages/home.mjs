@@ -9,6 +9,7 @@ import {
   getCategoryLabel,
   getComponentCopy,
   getMessages,
+  getShowcaseCopy,
 } from '../../i18n/index.mjs';
 import { esc, renderLayout } from '../layout.mjs';
 
@@ -24,6 +25,20 @@ const CHAPTERS = Object.freeze([
   { tc: '00:15', sec: 15, key: /** @type {const} */ ('metricCount') },
   { tc: '00:20', sec: 20, key: /** @type {const} */ ('editableScenes') },
   { tc: '00:25', sec: 25, key: /** @type {const} */ ('closingCta') },
+]);
+
+const FEATURED_SHOWCASE_IDS = Object.freeze([
+  'livedrop-product-launch',
+  'sera-product-walkthrough',
+  'tracegrid-agent-workflow',
+  'mobile-vertical-onboarding',
+]);
+
+const WORKS_WITH_ICONS = Object.freeze([
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 5 1.5 8 4 11"/><polyline points="12 5 14.5 8 12 11"/><line x1="9.5" y1="3.5" x2="6.5" y2="12.5"/></svg>',
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><polyline points="5 6.5 7 8.5 5 10.5"/><line x1="8.5" y1="10.5" x2="11.5" y2="10.5"/></svg>',
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="9.5" x2="14" y2="9.5"/><line x1="6.5" y1="9.5" x2="6.5" y2="13"/></svg>',
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3.5 13 8 5 12.5 5 3.5"/></svg>',
 ]);
 
 /** @param {{ config: WebConfig, signedInEmail?: string | null, locale?: Locale, searchParams?: URLSearchParams | null }} params */
@@ -45,19 +60,68 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
 
   const quickStartCmd = 'node skills/framino-launch/launch.mjs create ./my-launch --product Framino --ratio 16:9';
 
+  const worksWithHtml = m.home.worksWithItems.map((label, idx) => `
+    <span class="works-chip">
+      ${WORKS_WITH_ICONS[idx % WORKS_WITH_ICONS.length]}
+      <span>${esc(label)}</span>
+    </span>`).join('');
+
   const chapterButtonsHtml = CHAPTERS.map((ch, idx) => `
     <button type="button" class="chapter-btn${idx === 0 ? ' is-active' : ''}" data-chapter-time="${ch.sec}">
       <span class="chapter-tc">${ch.tc}</span>
       <span class="chapter-label">${esc(m.home.chapters[ch.key])}</span>
     </button>`).join('');
 
+  const featuredFilms = FEATURED_SHOWCASE_IDS
+    .map((id) => showcase.published.find((e) => e.id === id))
+    .filter(Boolean);
+
+  const featuredShowcaseHtml = featuredFilms.map((entry) => {
+    if (!entry) return '';
+    const copy = getShowcaseCopy(entry.id, locale);
+    const localTitle = copy?.title ?? entry.title;
+    const localCategory = copy?.category ?? entry.category;
+    const mInfo = entry.verifiedMedia;
+    const specMeta = mInfo
+      ? `${mInfo.width}x${mInfo.height} · ${mInfo.fps} fps · ${mInfo.durationSec.toFixed(0)}s`
+      : entry.aspectRatio;
+    const isVertical = entry.aspectRatio === '9:16';
+    return `
+    <article class="reel-card">
+      <button type="button" class="reel-thumb-btn"
+        data-lightbox-open
+        data-video-id="${esc(entry.id)}"
+        data-video-src="${esc(entry.videoPath ?? '')}"
+        data-video-poster="${esc(entry.posterPath ?? '')}"
+        data-video-title="${esc(localTitle)}"
+        data-video-meta="${esc(specMeta)}"
+        data-video-ratio="${esc(entry.aspectRatio)}"
+        data-video-cmd="${esc(entry.reproducibleCommand)}"
+        aria-label="${esc(localTitle)} — ${esc(m.common.theaterView)}">
+        <div class="reel-thumb-well${isVertical ? ' is-vertical' : ''}">
+          ${entry.posterPath ? `<img src="${esc(entry.posterPath)}" alt="${esc(localTitle)}" loading="lazy" width="${isVertical ? '360' : '640'}" height="${isVertical ? '640' : '360'}">` : ''}
+          <span class="reel-badge-top">${esc(entry.aspectRatio)}</span>
+          <span class="reel-play-badge" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4.5 2.8 13.2 8 4.5 13.2"/></svg>
+          </span>
+          <span class="reel-badge-bottom mono">${mInfo ? `${mInfo.durationSec.toFixed(0)}s · $0` : '$0'}</span>
+        </div>
+      </button>
+      <div class="reel-card-body">
+        <div class="reel-card-cat">${esc(localCategory)}</div>
+        <h3 class="reel-card-title">${esc(localTitle)}</h3>
+        <div class="reel-card-meta mono">${esc(specMeta)}</div>
+      </div>
+    </article>`;
+  }).join('');
+
   const componentTabRows = freeComponents.map((comp) => {
     const compCopy = getComponentCopy(comp.slug, locale);
     return `
     <button type="button" class="component-tab-row${comp.slug === defaultComponent.slug ? ' is-active' : ''}" data-select-component="${esc(comp.slug)}" data-component-duration="${comp.duration}">
       <div>
-        <div style="font-weight: 600; font-size: 15px;">${esc(compCopy?.name ?? comp.name)}</div>
-        <div class="mono" style="font-size: 12px; color: var(--ink-muted);">${esc(comp.slug)} · ${comp.duration}s</div>
+        <div class="component-tab-title">${esc(compCopy?.name ?? comp.name)}</div>
+        <div class="mono component-tab-slug">${esc(comp.slug)} · ${comp.duration}s</div>
       </div>
       <span class="pill pill-live">${esc(fmt(m.home.freeVersionPill, { version: comp.version }))}</span>
     </button>`;
@@ -65,9 +129,18 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
 
   const categoryCells = Object.keys(CATEGORY_LABELS).map((key) => `
     <a class="category-cell" href="/skills?category=${encodeURIComponent(key)}">
-      <span class="category-cell-count">${catalogStats.byCategory[key] ?? 0}</span>
+      <div class="category-cell-top">
+        <span class="category-cell-count">${catalogStats.byCategory[key] ?? 0}</span>
+        <span class="category-cell-arrow" aria-hidden="true">&#8594;</span>
+      </div>
       <span class="category-cell-name">${esc(getCategoryLabel(key, locale))}</span>
     </a>`).join('');
+
+  const faqHtml = m.pricing.faqs.map((item) => `
+    <article class="faq-item">
+      <h3>${esc(item.q)}</h3>
+      <p>${esc(item.a)}</p>
+    </article>`).join('');
 
   const kitProduct = PRODUCTS['launch-kit'];
   const freeCopy = m.products.free;
@@ -76,24 +149,30 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
   const bodyHtml = `
   <section class="hero-section">
     <div class="container">
-      <div class="hero-header">
-        <div>
-          <p class="hero-positioning">${esc(m.home.positioning)}</p>
-          <h1 class="hero-title">${esc(m.home.heroTitle)}</h1>
+      <div class="hero-centered">
+        <div class="hero-eyebrow">
+          <span class="hero-eyebrow-dot" aria-hidden="true"></span>
+          <span>${esc(m.home.positioning)}</span>
         </div>
-        <div class="hero-aside">
-          <p class="hero-lead">
-            ${esc(m.home.heroLead)}
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="/pricing">${esc(fmt(m.home.ctaGetLaunchKit, { price: formatUsd(kitProduct.priceCents) }))}</a>
-            <a class="btn btn-secondary" href="/docs#quickstart">${esc(m.home.ctaStartFree)}</a>
-            <a class="nav-link" href="/showcase">${esc(fmt(m.home.ctaWatchShowcase, { count: showcase.publishedCount }))}</a>
-          </div>
-          <div class="cli-bar">
+        <h1 class="hero-title">${esc(m.home.heroTitle)}</h1>
+        <p class="hero-lead">
+          ${esc(m.home.heroLead)}
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="/pricing">${esc(fmt(m.home.ctaGetLaunchKit, { price: formatUsd(kitProduct.priceCents) }))} <span aria-hidden="true">&#8594;</span></a>
+          <a class="btn btn-secondary btn-lg" href="/docs#quickstart">${esc(m.home.ctaStartFree)}</a>
+          <a class="btn btn-ghost" href="/showcase">${esc(fmt(m.home.ctaWatchShowcase, { count: showcase.publishedCount }))} <span aria-hidden="true">&#8594;</span></a>
+        </div>
+        <div class="hero-cli-wrap">
+          <div class="cli-bar cli-bar-hero">
+            <span class="cli-prompt" aria-hidden="true">$</span>
             <code>${esc(quickStartCmd)}</code>
             <button type="button" class="btn btn-mint btn-sm" data-copy-text="${esc(quickStartCmd)}" data-track="free_install_copy" data-track-label="home-hero">${esc(m.common.copy)}</button>
           </div>
+        </div>
+        <div class="works-with-bar" aria-label="${esc(m.home.worksWithLabel)}">
+          <span class="works-with-label">${esc(m.home.worksWithLabel)}</span>
+          <div class="works-with-list">${worksWithHtml}</div>
         </div>
       </div>
 
@@ -136,8 +215,8 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
         </div>
         <div class="screening-footer">
           <span>${esc(m.home.screeningFooterNote)}</span>
-          <div style="display: flex; align-items: center; gap: 10px; max-width: 100%;">
-            <code data-screening-cmd style="max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(wideFilm?.reproducibleCommand ?? quickStartCmd)}</code>
+          <div class="screening-footer-cmd">
+            <code data-screening-cmd>${esc(wideFilm?.reproducibleCommand ?? quickStartCmd)}</code>
             <button type="button" class="btn btn-outline-dark btn-sm" data-screening-copy data-copy-text="${esc(wideFilm?.reproducibleCommand ?? quickStartCmd)}" data-track="free_install_copy" data-track-label="home-screening">${esc(m.common.copyCommand)}</button>
           </div>
         </div>
@@ -149,12 +228,27 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
     <div class="container">
       <div class="section-head">
         <div>
+          <h2>${esc(m.home.showcasePreviewHeading)}</h2>
+          <p class="section-sub">${esc(m.home.showcasePreviewSub)}</p>
+        </div>
+        <a class="btn btn-secondary" href="/showcase">${esc(fmt(m.home.viewAllShowcaseBtn, { count: showcase.publishedCount }))} <span aria-hidden="true">&#8594;</span></a>
+      </div>
+      <div class="reel-strip-grid">
+        ${featuredShowcaseHtml}
+      </div>
+    </div>
+  </section>
+
+  <section class="band band-subtle">
+    <div class="container">
+      <div class="section-head">
+        <div>
           <h2>${esc(m.home.workflowHeading)}</h2>
           <p class="section-sub">
             ${esc(m.home.workflowSub)}
           </p>
         </div>
-        <a class="btn btn-secondary" href="/docs">${esc(m.home.readDocsBtn)}</a>
+        <a class="btn btn-secondary" href="/docs">${esc(m.home.readDocsBtn)} <span aria-hidden="true">&#8594;</span></a>
       </div>
 
       <div class="sequence-grid">
@@ -176,9 +270,9 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
       </div>
 
       <div class="studio-split">
-        <div>
-          <h3 style="font-size: 24px;">${esc(m.home.studioHeading)}</h3>
-          <p style="color: var(--ink-secondary); margin-top: 12px;">
+        <div class="surface-card studio-info-card">
+          <h3>${esc(m.home.studioHeading)}</h3>
+          <p class="studio-info-body">
             ${esc(m.home.studioBody)}
           </p>
           <ul class="spec-list">
@@ -188,7 +282,7 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
             <li><span>${esc(m.home.specByokLabel)}</span><strong>${esc(m.home.specByokValue)}</strong></li>
           </ul>
         </div>
-        <figure class="studio-frame" style="margin: 0;">
+        <figure class="studio-frame">
           <img src="/media/studio-hero.webp" alt="${esc(m.home.studioImgAlt)}" width="1280" height="800" loading="lazy">
           <figcaption class="studio-caption">
             <span>${esc(m.home.studioCaptionLeft)}</span>
@@ -199,7 +293,7 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
     </div>
   </section>
 
-  <section class="band band-mint">
+  <section class="band">
     <div class="container">
       <div class="section-head">
         <div>
@@ -208,7 +302,7 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
             ${esc(m.home.workbenchSub)}
           </p>
         </div>
-        <a class="btn btn-primary" href="/skills">${esc(fmt(m.home.browseAllComponents, { count: catalogStats.totalComponents }))}</a>
+        <a class="btn btn-primary" href="/skills">${esc(fmt(m.home.browseAllComponents, { count: catalogStats.totalComponents }))} <span aria-hidden="true">&#8594;</span></a>
       </div>
 
       <div class="workbench-grid" data-component-workbench data-component-slug="${esc(defaultComponent.slug)}" data-component-duration="${defaultComponent.duration}">
@@ -236,8 +330,8 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
           </div>
         </div>
 
-        <div>
-          <p style="font-size: 14px; font-weight: 600; color: var(--forest); margin-bottom: 10px;">${esc(fmt(m.home.liveComponentsHeading, { version: catalogStats.registryVersion }))}</p>
+        <div class="surface-card workbench-list-card">
+          <p class="workbench-list-heading">${esc(fmt(m.home.liveComponentsHeading, { version: catalogStats.registryVersion }))}</p>
           <div class="component-tabs" role="list">
             ${componentTabRows}
           </div>
@@ -250,49 +344,66 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
     </div>
   </section>
 
-  <section class="band band-forest">
+  <section class="band band-subtle">
     <div class="container">
       <div class="section-head">
         <div>
           <h2>${esc(m.home.pricingHeading)}</h2>
-          <p class="section-sub" style="color: rgba(245, 247, 241, 0.8);">
+          <p class="section-sub">
             ${esc(m.home.pricingSub)}
           </p>
         </div>
-        <a class="btn btn-outline-dark" href="/pricing">${esc(m.home.fullPricingBtn)}</a>
+        <a class="btn btn-secondary" href="/pricing">${esc(m.home.fullPricingBtn)} <span aria-hidden="true">&#8594;</span></a>
       </div>
 
       <div class="pricing-grid">
         <article class="tier-panel">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <div class="tier-panel-head">
             <h3>${esc(freeCopy.name)}</h3>
             <span class="pill pill-live">${esc(m.home.mitOpenSource)}</span>
           </div>
           <div class="tier-price">$0<span class="tier-price-note">${esc(m.home.localForever)}</span></div>
-          <p>${esc(freeCopy.tagline)}</p>
+          <p class="tier-tagline">${esc(freeCopy.tagline)}</p>
           <ul class="check-list">
             ${freeCopy.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}
           </ul>
-          <div style="margin-top: auto; padding-top: 8px;">
-            <a class="btn btn-outline-dark" href="/docs#quickstart">${esc(m.home.installFreeBtn)}</a>
+          <div class="tier-panel-actions">
+            <a class="btn btn-secondary" href="/docs#quickstart">${esc(m.home.installFreeBtn)}</a>
           </div>
         </article>
 
-        <article class="tier-panel tier-panel-featured">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <h3>${esc(kitCopy.name)}</h3>
-            <span class="pill pill-paid">${esc(m.home.oneTimePurchase)}</span>
-          </div>
-          <div class="tier-price">${formatUsd(kitProduct.priceCents)}<span class="tier-price-note">${esc(fmt(m.home.oneTimeVersion, { version: kitProduct.currentVersion }))}</span></div>
-          <p>${esc(kitCopy.tagline)}</p>
-          <ul class="check-list">
-            ${kitCopy.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}
-          </ul>
-          <div style="margin-top: auto; padding-top: 8px; display: flex; gap: 10px; flex-wrap: wrap;">
-            <a class="btn btn-primary" href="/pricing">${esc(m.home.getLaunchKitBtn)}</a>
-            <a class="btn btn-secondary" href="/skills?access=paid">${esc(m.home.viewAll30Btn)}</a>
+        <article class="tier-panel tier-panel-obsidian">
+          <div class="tier-obsidian-cap">${esc(m.home.oneTimePurchase)} · v${esc(kitProduct.currentVersion)}</div>
+          <div class="tier-panel-inner">
+            <div class="tier-panel-head">
+              <h3>${esc(kitCopy.name)}</h3>
+              <span class="pill pill-mint-dark">${esc(m.home.oneTimePurchase)}</span>
+            </div>
+            <div class="tier-price">${formatUsd(kitProduct.priceCents)}<span class="tier-price-note">${esc(fmt(m.home.oneTimeVersion, { version: kitProduct.currentVersion }))}</span></div>
+            <p class="tier-tagline">${esc(kitCopy.tagline)}</p>
+            <ul class="check-list">
+              ${kitCopy.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}
+            </ul>
+            <div class="tier-panel-actions">
+              <a class="btn btn-on-dark" href="/pricing">${esc(m.home.getLaunchKitBtn)} <span aria-hidden="true">&#8594;</span></a>
+              <a class="btn btn-outline-dark" href="/skills?access=paid">${esc(m.home.viewAll30Btn)}</a>
+            </div>
           </div>
         </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="container">
+      <div class="section-head">
+        <div>
+          <h2>${esc(m.home.faqHeading)}</h2>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="/pricing">${esc(m.home.fullPricingBtn)} <span aria-hidden="true">&#8594;</span></a>
+      </div>
+      <div class="faq-grid">
+        ${faqHtml}
       </div>
     </div>
   </section>

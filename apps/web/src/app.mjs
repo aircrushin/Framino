@@ -268,14 +268,17 @@ function renderNotFoundPage(config, pathname, signedInEmail, locale, searchParam
     ogImageSlug: 'home',
   });
   const bodyHtml = `
-  <section class="page-header">
+  <section class="band not-found-band">
     <div class="container">
-      <h1>${esc(m.notFound.heading)}</h1>
-      <p>${esc(m.notFound.leadPrefix)} <code>${esc(pathname)}</code>.</p>
-      <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 20px;">
-        <a class="btn btn-primary" href="/">${esc(m.notFound.backHome)}</a>
-        <a class="btn btn-secondary" href="/skills">${esc(m.notFound.browseSkills)}</a>
-        <a class="btn btn-secondary" href="/docs">${esc(m.notFound.readDocs)}</a>
+      <div class="surface-card not-found-card">
+        <span class="pill pill-neutral mono">404</span>
+        <h1>${esc(m.notFound.heading)}</h1>
+        <p>${esc(m.notFound.leadPrefix)} <code>${esc(pathname)}</code>.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="/">${esc(m.notFound.backHome)}</a>
+          <a class="btn btn-secondary" href="/skills">${esc(m.notFound.browseSkills)}</a>
+          <a class="btn btn-secondary" href="/docs">${esc(m.notFound.readDocs)}</a>
+        </div>
       </div>
     </div>
   </section>`;

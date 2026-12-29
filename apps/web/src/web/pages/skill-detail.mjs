@@ -33,6 +33,17 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
     .filter((item) => item.category === entry.category && item.slug !== entry.slug)
     .slice(0, 4);
 
+  const defaultPropsJson = JSON.stringify(
+    {
+      component: entry.slug,
+      duration: entry.duration,
+      aspectRatio: entry.aspectRatios[0] ?? '16:9',
+      props: entry.defaultProps,
+    },
+    null,
+    2
+  );
+
   const propRowsHtml = entry.propSpecs.map((spec) => {
     const typeLabel = m.skillDetail.propTypes[spec.type] ?? spec.type;
     const localConstraint = localizePropConstraints(spec.constraints, locale);
@@ -40,7 +51,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
     return `
     <tr>
       <td class="mono" style="font-weight: 500; color: var(--forest);">${esc(spec.name)}</td>
-      <td class="mono">${esc(typeLabel)}</td>
+      <td><span class="pill pill-neutral mono">${esc(typeLabel)}</span></td>
       <td class="mono">${esc(spec.defaultValue === '' ? m.common.emptyValue : String(spec.defaultValue))}</td>
       <td>${esc(localConstraint)}</td>
       <td>${esc(localPurpose)}</td>
@@ -54,7 +65,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
         const typeLabel = m.skillDetail.propTypes[spec.type] ?? spec.type;
         return `
         <div class="field-group">
-          <label class="field-label" for="prop-${esc(spec.name)}">${esc(spec.name)} <span class="mono" style="color: var(--ink-muted); font-weight: 400;">(${esc(typeLabel)})</span></label>
+          <label class="field-label" for="prop-${esc(spec.name)}">${esc(spec.name)} <span class="mono field-type-hint">(${esc(typeLabel)})</span></label>
           <input class="field-input" id="prop-${esc(spec.name)}" type="${spec.type === 'number' ? 'number' : 'text'}" value="${esc(String(spec.defaultValue))}" data-prop-input="${esc(spec.name)}">
         </div>`;
       })
@@ -87,9 +98,9 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
         </div>
       </div>
 
-      <div class="tier-panel" style="padding: 22px;">
-        <h2 style="font-size: 18px;">${esc(m.skillDetail.interactiveParamsHeading)}</h2>
-        <p style="font-size: 14px; color: var(--ink-secondary);">
+      <div class="surface-card detail-controls-card">
+        <h2>${esc(m.skillDetail.interactiveParamsHeading)}</h2>
+        <p class="detail-controls-sub">
           ${esc(m.skillDetail.interactiveParamsBody)}
         </p>
         <div class="form-stack">
@@ -102,34 +113,37 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
       <div class="showcase-film-card">
         <div class="screening-topbar">
           <div class="screening-title-group">
-            <span class="screening-dot" style="background: var(--studio-text-2);" aria-hidden="true"></span>
+            <span class="screening-dot" aria-hidden="true"></span>
             <span class="screening-name">${esc(fmt(m.skillDetail.privateStageTitle, { slug: entry.slug, version: entry.version }))}</span>
           </div>
-          <span class="pill pill-paid">${esc(m.common.launchKitPriceBadge)}</span>
+          <span class="pill pill-mint-dark">${esc(m.common.launchKitPriceBadge)}</span>
         </div>
-        <div style="padding: 36px 28px; background: var(--well);">
-          <div style="border: 1px solid var(--studio-border); padding: 28px; border-radius: 4px; background: var(--studio-bg);">
-            <div class="mono" style="font-size: 12px; color: var(--studio-accent); margin-bottom: 10px;">${esc(localCategory)} · ${entry.duration}s · ${esc(entry.aspectRatios.join(m.skillDetail.ratiosJoin))}</div>
-            <h2 style="color: var(--cream); font-size: 26px;">${esc(localName)}</h2>
-            <p style="color: var(--studio-text-2); margin-top: 10px; max-width: 48ch;">${esc(localDesc)}</p>
-            <p style="color: var(--studio-text-2); font-size: 13.5px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--studio-border);">
+        <div class="private-spec-well">
+          <div class="private-spec-inner">
+            <div class="mono private-spec-meta">${esc(localCategory)} · ${entry.duration}s · ${esc(entry.aspectRatios.join(m.skillDetail.ratiosJoin))}</div>
+            <h2>${esc(localName)}</h2>
+            <p class="private-spec-desc">${esc(localDesc)}</p>
+            <p class="private-spec-notice">
               ${esc(m.skillDetail.privateNotice)}
             </p>
           </div>
         </div>
       </div>
 
-      <div class="tier-panel tier-panel-featured" style="padding: 24px;">
-        <h2 style="font-size: 20px;">${esc(m.skillDetail.includedHeading)}</h2>
-        <p style="font-size: 14.5px; color: var(--ink-secondary);">
-          ${esc(m.skillDetail.includedBody)}
-        </p>
-        <ul class="check-list">
-          ${m.skillDetail.includedBullets.map((b) => `<li>${esc(b)}</li>`).join('')}
-        </ul>
-        <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px;">
-          <a class="btn btn-primary" href="/pricing">${esc(fmt(m.home.ctaGetLaunchKit, { price: '$29' }))}</a>
-          <a class="btn btn-secondary" href="/account">${esc(m.skillDetail.buyerPortalBtn)}</a>
+      <div class="tier-panel tier-panel-obsidian">
+        <div class="tier-obsidian-cap">${esc(m.common.launchKitOneTimeBadge)}</div>
+        <div class="tier-panel-inner">
+          <h2>${esc(m.skillDetail.includedHeading)}</h2>
+          <p class="tier-tagline">
+            ${esc(m.skillDetail.includedBody)}
+          </p>
+          <ul class="check-list">
+            ${m.skillDetail.includedBullets.map((b) => `<li>${esc(b)}</li>`).join('')}
+          </ul>
+          <div class="tier-panel-actions">
+            <a class="btn btn-on-dark" href="/pricing">${esc(fmt(m.home.ctaGetLaunchKit, { price: '$29' }))} <span aria-hidden="true">&#8594;</span></a>
+            <a class="btn btn-outline-dark" href="/account">${esc(m.skillDetail.buyerPortalBtn)}</a>
+          </div>
         </div>
       </div>
     </div>`;
@@ -137,13 +151,16 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
   const relatedHtml = related.map((item) => {
     const relCopy = getComponentCopy(item.slug, locale);
     return `
-    <a class="pending-slot" href="/skills/${encodeURIComponent(item.slug)}">
-      <div class="pending-slot-head">
+    <a class="template-card related-card" href="/skills/${encodeURIComponent(item.slug)}">
+      <div class="template-card-head">
         <strong>${esc(relCopy?.name ?? item.name)}</strong>
         <span class="pill ${item.access === 'free' ? 'pill-live' : 'pill-paid'}">${esc(item.access === 'free' ? m.common.freeBadge : m.common.launchKitBadge)}</span>
       </div>
-      <p style="font-size: 14px; color: var(--ink-secondary);">${esc(relCopy?.description ?? item.description)}</p>
-      <span class="mono" style="font-size: 12px; color: var(--ink-muted);">${esc(item.slug)} · ${item.duration}s</span>
+      <p class="template-card-desc">${esc(relCopy?.description ?? item.description)}</p>
+      <div class="skill-card-foot">
+        <span class="mono skill-card-props">${esc(item.slug)} · ${item.duration}s</span>
+        <span class="skill-card-cta">${esc(item.access === 'free' ? m.skills.previewBtn : m.skills.inspectBtn)} &#8594;</span>
+      </div>
     </a>`;
   }).join('');
 
@@ -153,7 +170,7 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
       <nav class="breadcrumbs" aria-label="${esc(m.common.breadcrumbAria)}">
         <a href="/">${esc(m.nav.home)}</a> <span>/</span> <a href="/skills">${esc(m.nav.skills)}</a> <span>/</span> <span aria-current="page">${esc(localName)}</span>
       </nav>
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px;">
+      <div class="header-pills">
         <span class="pill ${entry.access === 'free' ? 'pill-live' : 'pill-paid'}">${esc(entry.access === 'free' ? m.common.freeOpenSourceBadge : m.common.launchKitOneTimeBadge)}</span>
         <span class="pill pill-neutral">${esc(localCategory)}</span>
         <span class="pill pill-neutral mono">v${esc(entry.version)} · ${entry.duration}s · ${esc(entry.aspectRatios.join(' / '))}</span>
@@ -169,58 +186,79 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
     </div>
   </section>
 
-  <section class="band">
+  <section class="band band-subtle">
     <div class="container">
-      <h2 style="margin-bottom: 18px;">${esc(m.skillDetail.schemaHeading)}</h2>
-      <p style="color: var(--ink-secondary); margin-bottom: 20px; max-width: 62ch;">
-        ${esc(m.skillDetail.schemaSub)}
-      </p>
-      <div class="data-table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>${esc(m.skillDetail.colParameter)}</th>
-              <th>${esc(m.skillDetail.colType)}</th>
-              <th>${esc(m.skillDetail.colDefault)}</th>
-              <th>${esc(m.skillDetail.colValidation)}</th>
-              <th>${esc(m.skillDetail.colPurpose)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${propRowsHtml}
-          </tbody>
-        </table>
+      <div class="section-head">
+        <div>
+          <h2>${esc(m.skillDetail.schemaHeading)}</h2>
+          <p class="section-sub">
+            ${esc(m.skillDetail.schemaSub)}
+          </p>
+        </div>
+      </div>
+      <div class="surface-card table-card">
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>${esc(m.skillDetail.colParameter)}</th>
+                <th>${esc(m.skillDetail.colType)}</th>
+                <th>${esc(m.skillDetail.colDefault)}</th>
+                <th>${esc(m.skillDetail.colValidation)}</th>
+                <th>${esc(m.skillDetail.colPurpose)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${propRowsHtml}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="band band-mint">
+  <section class="band">
     <div class="container">
-      <h2 style="margin-bottom: 18px;">${esc(m.skillDetail.installHeading)}</h2>
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px;">
+      <div class="section-head">
+        <div>
+          <h2>${esc(m.skillDetail.installHeading)}</h2>
+        </div>
+      </div>
+      <div class="code-blocks-grid">
         <div class="code-panel">
           <div class="code-panel-head">
-            <span>${esc(m.skillDetail.cliCommandLabel)}</span>
+            <span class="code-panel-label"><span class="code-dot" aria-hidden="true"></span>${esc(m.skillDetail.cliCommandLabel)}</span>
             <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.installCommand)}" data-track="free_install_copy" data-track-label="skill-${esc(entry.slug)}">${esc(m.common.copy)}</button>
           </div>
           <pre><code>${esc(entry.installCommand)}</code></pre>
         </div>
         <div class="code-panel">
           <div class="code-panel-head">
-            <span>${esc(m.skillDetail.agentPromptLabel)}</span>
+            <span class="code-panel-label"><span class="code-dot" aria-hidden="true"></span>${esc(m.skillDetail.agentPromptLabel)}</span>
             <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.agentPromptExample)}">${esc(m.common.copy)}</button>
           </div>
-          <pre><code>${esc(entry.agentPromptExample)}</code></pre>
+          <pre style="white-space: pre-wrap;"><code>${esc(entry.agentPromptExample)}</code></pre>
+        </div>
+        <div class="code-panel code-panel-span">
+          <div class="code-panel-head">
+            <span class="code-panel-label"><span class="code-dot" aria-hidden="true"></span>${esc(m.skillDetail.jsonConfigLabel)}</span>
+            <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(defaultPropsJson)}">${esc(m.common.copy)}</button>
+          </div>
+          <pre><code>${esc(defaultPropsJson)}</code></pre>
         </div>
       </div>
     </div>
   </section>
 
   ${related.length > 0 ? `
-  <section class="band">
+  <section class="band band-subtle">
     <div class="container">
-      <h2 style="margin-bottom: 18px;">${esc(fmt(m.skillDetail.moreInCategory, { category: localCategory }))}</h2>
-      <div class="pending-grid">
+      <div class="section-head">
+        <div>
+          <h2>${esc(fmt(m.skillDetail.moreInCategory, { category: localCategory }))}</h2>
+        </div>
+      </div>
+      <div class="template-grid">
         ${relatedHtml}
       </div>
     </div>

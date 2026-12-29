@@ -101,13 +101,13 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
   const srv = await startTestServer();
   try {
     const checks = [
-      { path: '/', titleIncludes: 'From idea to film', jsonLdType: 'SoftwareApplication', mustContain: ['Framino', '/pricing', '/skills', '/showcase', '/docs'] },
-      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'command-palette-demo', 'code-snippet-reveal', 'bar-chart-race'] },
+      { path: '/', titleIncludes: 'From idea to film', jsonLdType: 'SoftwareApplication', mustContain: ['Framino', '/pricing', '/skills', '/showcase', '/docs', 'data-copy-toast', 'data-cinema-lightbox'] },
+      { path: '/skills', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal', 'command-palette-demo', 'code-snippet-reveal', 'bar-chart-race', 'data-catalog-reset', 'data-catalog-empty'] },
       { path: '/skills?category=typography&access=free&q=title', titleIncludes: 'Skills', jsonLdType: 'ItemList', mustContain: ['title-reveal'] },
-      { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview'] },
+      { path: '/skills/title-reveal', titleIncludes: 'Title Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['/api/skills/title-reveal/preview', 'Default props JSON'] },
       { path: '/skills/command-palette-demo', titleIncludes: 'Command Palette Demo', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
       { path: '/skills/code-snippet-reveal', titleIncludes: 'Code Snippet Reveal', jsonLdType: 'BreadcrumbList', mustContain: ['Launch Kit', '/pricing'] },
-      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'livedrop-product-launch.mp4', 'sera-product-walkthrough.mp4', 'promptminder-changelog-reel.mp4', 'tracegrid-agent-workflow.mp4', 'developer-cli-launch-spot.mp4', 'mobile-vertical-onboarding.mp4', 'metrics-milestone-update.mp4', 'mixed-media-byok-commercial.mp4', '10/10 published real renders'] },
+      { path: '/showcase', titleIncludes: 'Showcase', jsonLdType: 'VideoObject', mustContain: ['framino-launch-16x9.mp4', 'framino-vertical-9x16.mp4', 'livedrop-product-launch.mp4', 'sera-product-walkthrough.mp4', 'promptminder-changelog-reel.mp4', 'tracegrid-agent-workflow.mp4', 'developer-cli-launch-spot.mp4', 'mobile-vertical-onboarding.mp4', 'metrics-milestone-update.mp4', 'mixed-media-byok-commercial.mp4', '10/10 published real renders', 'data-showcase-ratio-filter="16:9"', 'data-showcase-ratio-filter="9:16"', 'data-lightbox-open'] },
       { path: '/pricing', titleIncludes: 'Pricing', jsonLdType: 'Product', mustContain: ['$29', 'Launch Kit', 'Creator Kit', 'Ads Kit', 'All Access'] },
       { path: '/docs', titleIncludes: 'Documentation', jsonLdType: 'HowTo', mustContain: ['Codex', 'Claude Code', 'openfilm'] },
       { path: '/launch', titleIncludes: 'Launch', jsonLdType: 'BreadcrumbList', mustContain: ['Product Hunt', 'Hacker News', 'utm_source='] },

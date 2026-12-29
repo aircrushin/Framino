@@ -18,6 +18,8 @@ function formatSizeMb(bytes) {
 export function renderShowcasePage({ config, signedInEmail = null, locale = DEFAULT_LOCALE, searchParams = null }) {
   const m = getMessages(locale);
   const summary = getShowcaseSummary();
+  const wideCount = summary.published.filter((e) => e.aspectRatio === '16:9').length;
+  const verticalCount = summary.published.filter((e) => e.aspectRatio === '9:16').length;
 
   const publishedHtml = summary.published.map((entry) => {
     const copy = getShowcaseCopy(entry.id, locale);
@@ -28,20 +30,38 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
     const localCost = copy?.renderCostLabel ?? entry.renderCostLabel;
     const mInfo = entry.verifiedMedia;
     const isVertical = entry.aspectRatio === '9:16';
+    const specMeta = mInfo
+      ? `${mInfo.width}x${mInfo.height} · ${mInfo.fps} fps · ${mInfo.durationSec.toFixed(1)}s · ${mInfo.codec.toUpperCase()}`
+      : entry.aspectRatio;
     const componentLinks = entry.componentsUsed
-      .map((slug) => `<a class="pill pill-neutral mono" style="background: var(--studio-panel); color: var(--studio-text); border-color: var(--studio-border);" href="/skills/${encodeURIComponent(slug)}">${esc(slug)}</a>`)
+      .map((slug) => `<a class="pill pill-studio-chip mono" href="/skills/${encodeURIComponent(slug)}">${esc(slug)}</a>`)
       .join('');
     return `
-    <article class="showcase-film-card">
+    <article class="showcase-film-card" data-showcase-card data-aspect-ratio="${esc(entry.aspectRatio)}">
       <div class="screening-topbar">
         <div class="screening-title-group">
           <span class="screening-dot" aria-hidden="true"></span>
           <span class="screening-name">${esc(fmt(m.showcase.slotPrefix, { slot: String(entry.slot).padStart(2, '0'), category: localCategory }))}</span>
         </div>
-        <span class="pill pill-live">${esc(m.showcase.verifiedMp4Pill)}</span>
+        <div class="showcase-topbar-actions">
+          <span class="pill pill-studio-chip mono">${esc(entry.aspectRatio)}</span>
+          <span class="pill pill-live">${esc(m.showcase.verifiedMp4Pill)}</span>
+          <button type="button" class="btn-theater"
+            data-lightbox-open
+            data-video-id="${esc(entry.id)}"
+            data-video-src="${esc(entry.videoPath ?? '')}"
+            data-video-poster="${esc(entry.posterPath ?? '')}"
+            data-video-title="${esc(localTitle)}"
+            data-video-meta="${esc(specMeta)}"
+            data-video-ratio="${esc(entry.aspectRatio)}"
+            data-video-cmd="${esc(entry.reproducibleCommand)}">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="10 2 14 2 14 6"/><polyline points="6 14 2 14 2 10"/><line x1="14" y1="2" x2="9.5" y2="6.5"/><line x1="2" y1="14" x2="6.5" y2="9.5"/></svg>
+            <span>${esc(m.common.theaterView)}</span>
+          </button>
+        </div>
       </div>
-      <div class="screening-viewport" style="min-height: 280px;">
-        <div class="screening-video-frame${isVertical ? ' is-vertical' : ''}">
+      <div class="showcase-stage-well">
+        <div class="showcase-video-frame${isVertical ? ' is-vertical' : ''}">
           <video controls playsinline preload="metadata"
             data-video-id="${esc(entry.id)}"
             src="${esc(entry.videoPath ?? '')}"
@@ -61,17 +81,23 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
           <span>${formatSizeMb(mInfo.bytes)}</span>
           <span>sha256:${esc(mInfo.sha256.slice(0, 12))}</span>
         </div>` : ''}
-        <p style="font-size: 13.5px;">${esc(localNotes)}</p>
-        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+        <p class="showcase-notes">${esc(localNotes)}</p>
+        <div class="showcase-chips">
           ${componentLinks}
         </div>
-        <div class="code-panel">
-          <div class="code-panel-head">
-            <span>${esc(fmt(m.showcase.reproduceLabel, { cost: localCost }))}</span>
-            <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.reproducibleCommand)}" data-track="free_install_copy" data-track-label="showcase-${esc(entry.id)}">${esc(m.common.copy)}</button>
+        <details class="reproduce-details">
+          <summary class="reproduce-summary">
+            <span>${esc(m.showcase.reproduceToggle)} · ${esc(localCost)}</span>
+            <span class="reproduce-chevron" aria-hidden="true">&#9662;</span>
+          </summary>
+          <div class="code-panel">
+            <div class="code-panel-head">
+              <span class="code-panel-label"><span class="code-dot" aria-hidden="true"></span>${esc(fmt(m.showcase.reproduceLabel, { cost: localCost }))}</span>
+              <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.reproducibleCommand)}" data-track="free_install_copy" data-track-label="showcase-${esc(entry.id)}">${esc(m.common.copy)}</button>
+            </div>
+            <pre><code>${esc(entry.reproducibleCommand)}</code></pre>
           </div>
-          <pre><code>${esc(entry.reproducibleCommand)}</code></pre>
-        </div>
+        </details>
       </div>
     </article>`;
   }).join('');
@@ -83,15 +109,15 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
     const localSummary = copy?.summary ?? entry.summary;
     const localNotes = copy?.productionNotes ?? entry.productionNotes;
     return `
-    <article class="pending-slot">
-      <div class="pending-slot-head">
+    <article class="template-card">
+      <div class="template-card-head">
         <span class="mono" style="font-size: 12.5px; color: var(--ink-muted);">${esc(fmt(m.showcase.slotPrefix, { slot: String(entry.slot).padStart(2, '0'), category: `${entry.aspectRatio} · ${localCategory}` }))}</span>
         <span class="pill pill-pending">${esc(m.showcase.pendingBadge)}</span>
       </div>
-      <h3 style="font-size: 18px;">${esc(localTitle)}</h3>
-      <p style="font-size: 14.5px; color: var(--ink-secondary);">${esc(localSummary)}</p>
+      <h3>${esc(localTitle)}</h3>
+      <p class="template-card-desc">${esc(localSummary)}</p>
       <p style="font-size: 13.5px; color: var(--ink-muted);"><strong>${esc(m.showcase.statusLabel)}</strong> ${esc(localNotes)}</p>
-      <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+      <div class="template-card-pills">
         ${entry.componentsUsed.map((slug) => `<a class="pill pill-neutral mono" href="/skills/${encodeURIComponent(slug)}">${esc(slug)}</a>`).join('')}
       </div>
     </article>`;
@@ -125,7 +151,7 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
       <p>
         ${esc(m.showcase.lead)}
       </p>
-      <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px;">
+      <div class="header-pills">
         <span class="pill pill-live">${esc(fmt(m.showcase.publishedCountPill, { published: summary.publishedCount, total: summary.totalSlots }))}</span>
         ${summary.pendingCount > 0 ? `<span class="pill pill-pending">${esc(fmt(m.showcase.pendingCountPill, { pending: summary.pendingCount }))}</span>` : ''}
         <span class="pill pill-neutral">${esc(fmt(m.showcase.totalSlotsPill, { total: summary.totalSlots }))}</span>
@@ -133,23 +159,33 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
     </div>
   </section>
 
-  <section class="band">
+  <section class="band" data-showcase-gallery>
     <div class="container">
       <div class="section-head">
         <div>
           <h2>${esc(m.showcase.publishedHeading)}</h2>
           <p class="section-sub">${esc(m.showcase.publishedSub)}</p>
         </div>
-        <a class="btn btn-secondary" href="/docs#quickstart">${esc(m.showcase.renderOwnBtn)}</a>
+        <a class="btn btn-secondary" href="/docs#quickstart">${esc(m.showcase.renderOwnBtn)} <span aria-hidden="true">&#8594;</span></a>
       </div>
-      <div class="showcase-published-grid">
+
+      <div class="showcase-filter-bar">
+        <div class="filter-pills" role="group" aria-label="${esc(m.showcase.filterRatioAria)}">
+          <button type="button" class="filter-pill" data-showcase-ratio-filter="all" aria-pressed="true">${esc(fmt(m.showcase.filterAll, { count: summary.publishedCount }))}</button>
+          <button type="button" class="filter-pill" data-showcase-ratio-filter="16:9" aria-pressed="false">${esc(fmt(m.showcase.filterWide, { count: wideCount }))}</button>
+          <button type="button" class="filter-pill" data-showcase-ratio-filter="9:16" aria-pressed="false">${esc(fmt(m.showcase.filterVertical, { count: verticalCount }))}</button>
+        </div>
+        <span class="skills-count" data-showcase-count>${esc(fmt(m.showcase.shownFilmsCount, { visible: summary.publishedCount, total: summary.publishedCount }))}</span>
+      </div>
+
+      <div class="showcase-gallery-grid">
         ${publishedHtml}
       </div>
     </div>
   </section>
 
   ${summary.pending.length > 0 ? `
-  <section class="band band-mint">
+  <section class="band band-subtle">
     <div class="container">
       <div class="section-head">
         <div>
@@ -159,7 +195,7 @@ export function renderShowcasePage({ config, signedInEmail = null, locale = DEFA
           </p>
         </div>
       </div>
-      <div class="pending-grid">
+      <div class="template-grid">
         ${pendingHtml}
       </div>
     </div>

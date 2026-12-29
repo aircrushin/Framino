@@ -141,22 +141,24 @@ export async function renderAccountPage({ config, store, artifactStorage, search
     </div>
 
     <h2 style="font-size: 22px; margin-bottom: 14px;">${esc(m.account.orderLedgerHeading)}</h2>
-    <div class="data-table-wrap" style="margin-bottom: 40px;">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>${esc(m.account.colOrderId)}</th>
-            <th>${esc(m.account.colProduct)}</th>
-            <th>${esc(m.account.colAmount)}</th>
-            <th>${esc(m.account.colProviderMode)}</th>
-            <th>${esc(m.account.colStatus)}</th>
-            <th>${esc(m.account.colCreated)}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${orderRows}
-        </tbody>
-      </table>
+    <div class="surface-card table-card" style="margin-bottom: 40px;">
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>${esc(m.account.colOrderId)}</th>
+              <th>${esc(m.account.colProduct)}</th>
+              <th>${esc(m.account.colAmount)}</th>
+              <th>${esc(m.account.colProviderMode)}</th>
+              <th>${esc(m.account.colStatus)}</th>
+              <th>${esc(m.account.colCreated)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${orderRows}
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <h2 style="font-size: 20px; margin-bottom: 12px;">${esc(m.account.publicKeyHeading)}</h2>
@@ -331,37 +333,41 @@ export function renderLaunchHubPage({ config, analytics, signedInEmail, locale =
   <section class="band">
     <div class="container">
       <h2 style="margin-bottom: 18px;">${esc(m.launch.funnelHeading)}</h2>
-      <div class="data-table-wrap" style="margin-bottom: 28px;">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>${esc(m.launch.colFunnelStage)}</th>
-              <th>${esc(m.launch.colCount)}</th>
-              <th>${esc(m.launch.colConversion)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td>${esc(m.launch.stagePageViews)}</td><td class="mono">${funnel.funnels.freeInstall.pageViews}</td><td class="mono">100%</td></tr>
-            <tr><td>${esc(m.launch.stageFreeCopies)}</td><td class="mono">${funnel.funnels.freeInstall.installCommandCopies}</td><td class="mono">${esc(fmt(m.launch.pctOfPageViews, { pct: funnel.funnels.freeInstall.conversionPct }))}</td></tr>
-            <tr><td>${esc(m.launch.stagePricingViews)}</td><td class="mono">${funnel.funnels.launchKitPurchase.pricingViews}</td><td class="mono">${esc(m.launch.stagePricingNote)}</td></tr>
-            <tr><td>${esc(m.launch.stageCheckoutStarts)}</td><td class="mono">${funnel.funnels.launchKitPurchase.checkoutStarts}</td><td class="mono">${esc(fmt(m.launch.pctOfPricingViews, { pct: funnel.funnels.launchKitPurchase.pricingToCheckoutPct }))}</td></tr>
-            <tr><td>${esc(m.launch.stagePaidCheckouts)}</td><td class="mono">${funnel.funnels.launchKitPurchase.checkoutCompletes}</td><td class="mono">${esc(fmt(m.launch.pctOfCheckouts, { pct: funnel.funnels.launchKitPurchase.checkoutToPaidPct }))}</td></tr>
-            <tr><td>${esc(m.launch.stagePrivateDownloads)}</td><td class="mono">${funnel.funnels.launchKitPurchase.privateDownloads}</td><td class="mono">${esc(m.launch.stageDownloadsNote)}</td></tr>
-          </tbody>
-        </table>
+      <div class="surface-card table-card" style="margin-bottom: 24px;">
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>${esc(m.launch.colFunnelStage)}</th>
+                <th>${esc(m.launch.colCount)}</th>
+                <th>${esc(m.launch.colConversion)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>${esc(m.launch.stagePageViews)}</td><td class="mono">${funnel.funnels.freeInstall.pageViews}</td><td class="mono">100%</td></tr>
+              <tr><td>${esc(m.launch.stageFreeCopies)}</td><td class="mono">${funnel.funnels.freeInstall.installCommandCopies}</td><td class="mono">${esc(fmt(m.launch.pctOfPageViews, { pct: funnel.funnels.freeInstall.conversionPct }))}</td></tr>
+              <tr><td>${esc(m.launch.stagePricingViews)}</td><td class="mono">${funnel.funnels.launchKitPurchase.pricingViews}</td><td class="mono">${esc(m.launch.stagePricingNote)}</td></tr>
+              <tr><td>${esc(m.launch.stageCheckoutStarts)}</td><td class="mono">${funnel.funnels.launchKitPurchase.checkoutStarts}</td><td class="mono">${esc(fmt(m.launch.pctOfPricingViews, { pct: funnel.funnels.launchKitPurchase.pricingToCheckoutPct }))}</td></tr>
+              <tr><td>${esc(m.launch.stagePaidCheckouts)}</td><td class="mono">${funnel.funnels.launchKitPurchase.checkoutCompletes}</td><td class="mono">${esc(fmt(m.launch.pctOfCheckouts, { pct: funnel.funnels.launchKitPurchase.checkoutToPaidPct }))}</td></tr>
+              <tr><td>${esc(m.launch.stagePrivateDownloads)}</td><td class="mono">${funnel.funnels.launchKitPurchase.privateDownloads}</td><td class="mono">${esc(m.launch.stageDownloadsNote)}</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div class="data-table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>${esc(m.launch.colUtmSource)}</th>
-              <th>${esc(m.launch.colAttributedEvents)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${utmSourceRows}
-          </tbody>
-        </table>
+      <div class="surface-card table-card">
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>${esc(m.launch.colUtmSource)}</th>
+                <th>${esc(m.launch.colAttributedEvents)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${utmSourceRows}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>

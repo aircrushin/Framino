@@ -14,7 +14,7 @@ function codeBlock(title, code, copyLabel, trackLabel = '') {
   return `
   <div class="code-panel">
     <div class="code-panel-head">
-      <span>${esc(title)}</span>
+      <span class="code-panel-label"><span class="code-dot" aria-hidden="true"></span>${esc(title)}</span>
       <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(code)}"${trackAttrs}>${esc(copyLabel)}</button>
     </div>
     <pre><code>${esc(code)}</code></pre>
@@ -74,6 +74,22 @@ export function renderDocsPage({ config, signedInEmail = null, locale = DEFAULT_
       <p>
         ${esc(m.docs.lead)}
       </p>
+      <div class="docs-agent-cards" aria-label="${esc(m.docs.agentQuickTitle)}">
+        <a class="docs-agent-card" href="#codex">
+          <div class="docs-agent-card-top">
+            <span class="pill pill-live">Codex</span>
+            <span class="docs-agent-jump">${esc(m.docs.jumpToGuide)} &#8594;</span>
+          </div>
+          <p>${esc(m.docs.codexCardSub)}</p>
+        </a>
+        <a class="docs-agent-card" href="#claude-code">
+          <div class="docs-agent-card-top">
+            <span class="pill pill-paid">Claude Code</span>
+            <span class="docs-agent-jump">${esc(m.docs.jumpToGuide)} &#8594;</span>
+          </div>
+          <p>${esc(m.docs.claudeCardSub)}</p>
+        </a>
+      </div>
     </div>
   </section>
 
@@ -126,7 +142,7 @@ export function renderDocsPage({ config, signedInEmail = null, locale = DEFAULT_
             <li>${esc(m.docs.s3Item3Before)}<code>film.html</code>${esc(m.docs.s3Item3After)}</li>
           </ul>
           ${codeBlock(m.docs.s3CodePromptTitle, claudeCodePrompt, copyLabel)}
-          <figure class="studio-frame" style="margin: 8px 0 0;">
+          <figure class="studio-frame">
             <img src="/media/studio-agent.webp" alt="${esc(m.docs.s3ImgAlt)}" width="1280" height="800" loading="lazy">
             <figcaption class="studio-caption">
               <span>${esc(m.docs.s3CaptionLeft)}</span>
@@ -141,7 +157,7 @@ export function renderDocsPage({ config, signedInEmail = null, locale = DEFAULT_
             ${esc(m.docs.s4LeadBefore)}<code>window.film.frame(t)</code>${esc(m.docs.s4LeadAfter)}
           </p>
           ${codeBlock(m.docs.s4CodeTitle, studioCmd, copyLabel, 'docs-studio-render')}
-          <figure class="studio-frame" style="margin: 8px 0 0;">
+          <figure class="studio-frame">
             <img src="/media/studio-timeline.webp" alt="${esc(m.docs.s4ImgAlt)}" width="1280" height="420" loading="lazy">
             <figcaption class="studio-caption">
               <span>${esc(m.docs.s4CaptionLeft)}</span>
