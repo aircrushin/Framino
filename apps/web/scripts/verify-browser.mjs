@@ -141,6 +141,10 @@ async function main() {
         await page.waitForTimeout(350);
 
         const metrics = await page.evaluate(async () => {
+          await document.fonts.ready;
+          const loadedFonts = [...document.fonts]
+            .filter((f) => f.status === 'loaded')
+            .map((f) => `${f.family.replace(/^"|"$/g, '')}:${f.style}`);
           const docEl = document.documentElement;
           const overflow = docEl.scrollWidth - window.innerWidth;
           const h1 = document.querySelector('h1')?.textContent?.trim() ?? '';
@@ -167,6 +171,7 @@ async function main() {
             scrollWidth: docEl.scrollWidth,
             overflow,
             brokenImages,
+            loadedFonts: [...new Set(loadedFonts)].sort(),
           };
         });
 
@@ -221,6 +226,9 @@ async function main() {
         if (failedRequests.length > 0) failures.push(`${viewport.name} ${route.path}: failed requests: ${failedRequests.join('; ')}`);
         if (metrics.overflow > 1) failures.push(`${viewport.name} ${route.path}: horizontal overflow ${metrics.overflow}px (scrollWidth=${metrics.scrollWidth}, innerWidth=${metrics.innerWidth})`);
         if (metrics.brokenImages.length > 0) failures.push(`${viewport.name} ${route.path}: broken images: ${metrics.brokenImages.join(', ')}`);
+        if (route.path === '/' && (!metrics.loadedFonts.includes('Newsreader:normal') || !metrics.loadedFonts.includes('Geist:normal') || !metrics.loadedFonts.includes('Geist Mono:normal'))) {
+          failures.push(`${viewport.name} ${route.path}: missing expected loaded webfonts: ${JSON.stringify(metrics.loadedFonts)}`);
+        }
 
         results.push({
           viewport: `${viewport.width}x${viewport.height}`,
@@ -229,6 +237,7 @@ async function main() {
           overflowPx: metrics.overflow,
           brokenImages: metrics.brokenImages.length,
           consoleErrors: consoleErrors.length,
+          loadedFonts: metrics.loadedFonts,
           ...extra,
         });
       }

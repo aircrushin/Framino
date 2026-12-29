@@ -293,13 +293,66 @@ test('public URL resolution prioritizes FRAMINO_PUBLIC_URL, Vercel production/pr
   }
 });
 
-test('dist/public build output exists with SEO files, OG cards, and all 10 verified MP4s', () => {
+test('self-hosted Newsreader, Geist, and Geist Mono WOFF2 fonts serve with immutable cache and preload links', async () => {
+  const srv = await startTestServer();
+  try {
+    const homeRes = await fetch(`${srv.baseUrl}/`);
+    assert.equal(homeRes.status, 200);
+    const html = await homeRes.text();
+    assert.ok(html.includes('<link rel="preload" href="/fonts/newsreader-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>'));
+    assert.ok(html.includes('<link rel="preload" href="/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>'));
+    assert.ok(!html.toLowerCase().includes('ibm-plex'), 'HTML should not reference legacy IBM Plex fonts');
+
+    const cssRes = await fetch(`${srv.baseUrl}/styles/framino.css`);
+    assert.equal(cssRes.status, 200);
+    const css = await cssRes.text();
+    assert.match(css, /font-family:\s*"Newsreader"/);
+    assert.match(css, /font-family:\s*"Geist"/);
+    assert.match(css, /font-family:\s*"Geist Mono"/);
+    assert.ok(!css.includes('IBM Plex'), 'CSS should not reference legacy IBM Plex fonts');
+
+    const fontFiles = [
+      '/fonts/newsreader-latin-opsz-normal.woff2',
+      '/fonts/newsreader-latin-opsz-italic.woff2',
+      '/fonts/geist-latin-wght-normal.woff2',
+      '/fonts/geist-mono-latin-wght-normal.woff2',
+    ];
+    for (const fontPath of fontFiles) {
+      const res = await fetch(`${srv.baseUrl}${fontPath}`);
+      assert.equal(res.status, 200, `Expected 200 for ${fontPath}`);
+      assert.equal(res.headers.get('content-type'), 'font/woff2');
+      assert.match(res.headers.get('cache-control') ?? '', /max-age=31536000.*immutable/);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      assert.ok(buf.length > 10_000, `${fontPath} unexpectedly small`);
+      // WOFF2 file signature: 'wOF2'
+      assert.equal(String.fromCharCode(buf[0], buf[1], buf[2], buf[3]), 'wOF2');
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('dist/public build output exists with SEO files, self-hosted fonts, OG cards, and all 10 verified MP4s', () => {
   const distDir = join(APP_ROOT, 'dist', 'public');
   if (!existsSync(distDir)) {
     // Only assert if build has already run in this environment
     return;
   }
-  for (const rel of ['styles/framino.css', 'js/site.js', 'sitemap.xml', 'robots.txt', 'og/home.svg', 'media/framino-launch-16x9.mp4', 'media/tracegrid-agent-workflow.mp4', 'media/tracegrid-agent-workflow-poster.jpg']) {
+  for (const rel of [
+    'styles/framino.css',
+    'js/site.js',
+    'fonts/OFL.txt',
+    'fonts/newsreader-latin-opsz-normal.woff2',
+    'fonts/newsreader-latin-opsz-italic.woff2',
+    'fonts/geist-latin-wght-normal.woff2',
+    'fonts/geist-mono-latin-wght-normal.woff2',
+    'sitemap.xml',
+    'robots.txt',
+    'og/home.svg',
+    'media/framino-launch-16x9.mp4',
+    'media/tracegrid-agent-workflow.mp4',
+    'media/tracegrid-agent-workflow-poster.jpg',
+  ]) {
     assert.ok(existsSync(join(distDir, rel)), `dist/public missing ${rel}`);
   }
 });

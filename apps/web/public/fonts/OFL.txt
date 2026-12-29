@@ -1,8 +1,25 @@
-Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+Self-hosted Open Source Webfonts bundled in apps/web/public/fonts/:
 
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
+1. Newsreader (Variable opsz + wght, Roman & Italic)
+   Files: newsreader-latin-opsz-normal.woff2, newsreader-latin-opsz-italic.woff2,
+          newsreader-latin-ext-opsz-normal.woff2
+   Source: @fontsource-variable/newsreader@6.0.2
+   Copyright 2020 The Newsreader Project Authors (https://github.com/productiontype/Newsreader)
 
-This license is copied below, and is also available with a FAQ at: http://scripts.sil.org/OFL
+2. Geist (Variable wght)
+   Files: geist-latin-wght-normal.woff2, geist-latin-ext-wght-normal.woff2,
+          geist-extra-wght-normal.woff2
+   Source: @fontsource-variable/geist@6.0.1
+   Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+3. Geist Mono (Variable wght)
+   Files: geist-mono-latin-wght-normal.woff2, geist-mono-latin-ext-wght-normal.woff2
+   Source: @fontsource-variable/geist-mono@6.0.1
+   Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+All Font Software listed above is licensed under the SIL Open Font License, Version 1.1.
+
+This license is copied below, and is also available with a FAQ at: https://openfontlicense.org
 
 
 -----------------------------------------------------------

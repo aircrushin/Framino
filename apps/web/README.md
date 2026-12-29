@@ -33,7 +33,7 @@ This application lives strictly inside `apps/web/` and consumes `skills/framino-
 
 ## Brand Design System
 - **Palette**: Warm Cream (`#F5F7F1`), Soft Mint (`#DCE9DD`), Sage Green (`#64836D`), Forest Green (`#34483A`), and cinema dark framing surfaces (`#141614`, `#181A19`, `#202321`).
-- **Typography**: Self-hosted `IBM Plex Sans` variable font and `IBM Plex Mono` under `apps/web/public/fonts/` (OFL licensed).
+- **Typography**: Self-hosted three-role Editorial Studio font system under `apps/web/public/fonts/` (all SIL OFL 1.1): `Newsreader` (variable optical-size display serif, Roman + Italic), `Geist` (variable geometric UI & body sans), and `Geist Mono` (variable precision monospace), paired with calibrated CJK serif/sans stacks for `zh-CN` and `ja`.
 - **Visual Discipline**: Video-first layout with zero decorative AI gradients, zero glow effects, and zero glassmorphism.
 
 ## Local Development

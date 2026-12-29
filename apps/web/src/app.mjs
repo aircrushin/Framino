@@ -191,8 +191,11 @@ function tryServeStatic(req, res, pathname) {
 
   const ext = extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-  const isImmutableAsset = pathname.startsWith('/fonts/') || pathname.startsWith('/media/');
-  const cacheControl = isImmutableAsset ? 'public, max-age=86400' : 'public, max-age=300';
+  const cacheControl = pathname.startsWith('/fonts/')
+    ? 'public, max-age=31536000, immutable'
+    : pathname.startsWith('/media/')
+      ? 'public, max-age=86400'
+      : 'public, max-age=300';
 
   applySecurityHeaders(res);
   res.setHeader('Content-Type', contentType);

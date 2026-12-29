@@ -216,15 +216,15 @@ export function renderOgCardSvg({ title, subtitle, kicker, publicUrl }) {
     <path d="M11 24V10a3.5 3.5 0 0 1 3.5-3.5h2.5"/>
     <path d="M7.5 14h10"/>
   </g>
-  <text x="132" y="100" font-family="'IBM Plex Sans', Inter, -apple-system, sans-serif" font-size="30" font-weight="600" letter-spacing="-1" fill="#34483A">framino</text>
-  <text x="1114" y="97" text-anchor="end" font-family="'IBM Plex Mono', monospace" font-size="17" fill="#34483A" fill-opacity="0.78">${safeKicker}</text>
-  <text x="86" y="284" font-family="'IBM Plex Sans', Inter, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.8" fill="#1E2B22">${safeTitle}</text>
-  <text x="86" y="348" font-family="'IBM Plex Sans', Inter, -apple-system, sans-serif" font-size="24" font-weight="400" fill="#45584B">${safeSub}</text>
-  <rect x="86" y="448" width="1028" height="92" fill="#181A19" rx="4"/>
-  <text x="116" y="486" font-family="'IBM Plex Mono', monospace" font-size="16" fill="#8BA58E">AGENT-NATIVE VIDEO CREATION TOOLKIT</text>
-  <text x="116" y="516" font-family="'IBM Plex Sans', Inter, sans-serif" font-size="18" fill="#E5E8E4">Codex &amp; Claude Code · Editable OpenFilm Studio · Local 1080p MP4 (${published} verified showcase films)</text>
+  <text x="132" y="100" font-family="Geist, Inter, -apple-system, sans-serif" font-size="30" font-weight="600" letter-spacing="-1" fill="#34483A">framino</text>
+  <text x="1114" y="97" text-anchor="end" font-family="'Geist Mono', ui-monospace, monospace" font-size="17" fill="#34483A" fill-opacity="0.78">${safeKicker}</text>
+  <text x="86" y="284" font-family="Newsreader, Georgia, serif" font-size="60" font-weight="500" letter-spacing="-1.4" fill="#141916">${safeTitle}</text>
+  <text x="86" y="348" font-family="Geist, Inter, -apple-system, sans-serif" font-size="23" font-weight="400" fill="#48564D">${safeSub}</text>
+  <rect x="86" y="448" width="1028" height="92" fill="#161917" rx="4"/>
+  <text x="116" y="486" font-family="'Geist Mono', ui-monospace, monospace" font-size="16" fill="#8BA58E">AGENT-NATIVE VIDEO CREATION TOOLKIT</text>
+  <text x="116" y="516" font-family="Geist, Inter, sans-serif" font-size="18" fill="#EFF3EE">Codex &amp; Claude Code · Editable OpenFilm Studio · Local 1080p MP4 (${published} verified showcase films)</text>
   <rect x="${badgeX}" y="468" width="${badgeWidth}" height="52" rx="3" fill="#64836D"/>
-  <text x="${badgeCenterX}" y="500" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="15" font-weight="500" fill="#F5F7F1">${safeBadge}</text>
+  <text x="${badgeCenterX}" y="500" text-anchor="middle" font-family="'Geist Mono', ui-monospace, monospace" font-size="15" font-weight="500" fill="#F5F6F0">${safeBadge}</text>
 </svg>
 `;
 }

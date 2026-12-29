@@ -146,6 +146,20 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
   const freeCopy = m.products.free;
   const kitCopy = m.products.launchKit;
 
+  // Subtle editorial italic emphasis on the second clause in English only;
+  // preserves identical textContent and keeps CJK headings strictly upright.
+  const heroTitleHtml = (() => {
+    if (locale === 'en') {
+      const splitAt = m.home.heroTitle.indexOf('. ');
+      if (splitAt > 0 && splitAt + 2 < m.home.heroTitle.length) {
+        const lead = m.home.heroTitle.slice(0, splitAt + 1);
+        const tail = m.home.heroTitle.slice(splitAt + 2);
+        return `${esc(lead)} <em class="hero-title-accent">${esc(tail)}</em>`;
+      }
+    }
+    return esc(m.home.heroTitle);
+  })();
+
   const bodyHtml = `
   <section class="hero-section">
     <div class="container">
@@ -154,7 +168,7 @@ export function renderHomePage({ config, signedInEmail = null, locale = DEFAULT_
           <span class="hero-eyebrow-dot" aria-hidden="true"></span>
           <span>${esc(m.home.positioning)}</span>
         </div>
-        <h1 class="hero-title">${esc(m.home.heroTitle)}</h1>
+        <h1 class="hero-title">${heroTitleHtml}</h1>
         <p class="hero-lead">
           ${esc(m.home.heroLead)}
         </p>
