@@ -13,7 +13,7 @@
  * whose name is pointed at this machine (DNS rebinding) gets nothing, not even /api/health.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
@@ -219,6 +219,21 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
       at.searchParams.set('key', String(key));
       return at.pathname + at.search;
     };
+    // The exact public license document belongs to this editor build. Serve it before
+    // the page fallback, without a sign-in redirect or a project key (#916).
+    if (path === '/THIRD_PARTY_LICENSES.txt') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405, { allow: 'GET, HEAD' }).end();
+      const file = join(editorDir, 'THIRD_PARTY_LICENSES.txt');
+      if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return res.writeHead(404).end();
+      const body = await readFile(file);
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'content-length': body.length,
+      });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
     if (path === '/open') {
       if (!sameKey(url.searchParams.get('key'))) throw new HttpError(403, 'this link is from another Studio launch; use the one `openfilm open` printed');
       const to = url.searchParams.get('to') ?? '/';

@@ -1,3 +1,4 @@
+import { thirdPartyNotices } from '../../../../scripts/third-party.mjs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';
@@ -19,7 +20,7 @@ export default defineConfig({
       }));
       return `export default ${JSON.stringify(pages)}`;
     },
-  }],
+  }, thirdPartyNotices(__dirname, fileURLToPath(new URL('../..', import.meta.url)), 'studio')],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   build: { outDir: 'dist', emptyOutDir: true, target: 'es2022', sourcemap: false },
 });

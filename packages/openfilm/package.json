@@ -63,6 +63,7 @@
     "!studio/server/**/*.test.mjs",
     "studio/client.mjs",
     "studio/ui/dist",
+    "licenses",
     "THIRD_PARTY_NOTICES.md",
     "product.json"
   ],

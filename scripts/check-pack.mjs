@@ -18,6 +18,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
+import { verifyPackageNotices } from './package-notices.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const PACKAGES = [
@@ -38,7 +39,7 @@ const FORBIDDEN = [
 
 const problems = [];
 const problem = (pkg, text) => problems.push(`${pkg}: ${text}`);
-const tar = (args) => execFileSync('tar', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const tar = (args, cwd) => execFileSync('tar', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
 /** The files a package.json points at, as tarball paths (patterns with `*` are left out). */
 function pointedAt(manifest) {
@@ -58,9 +59,9 @@ try {
     const productBefore = name === 'openfilm' ? readFileSync(join(pkgDir, 'product.json')) : null;
     const dest = join(tmp, name.replace(/[@/]/g, '_'));
     execFileSync('pnpm', ['pack', '--pack-destination', dest], { cwd: pkgDir, stdio: ['ignore', 'ignore', 'inherit'], shell: process.platform === 'win32' });
-    const tgz = join(dest, readdirSync(dest).find((f) => f.endsWith('.tgz')));
-    const files = tar(['-tzf', tgz]).trim().split('\n').map((f) => f.replace(/^package\//, ''));
-    const read = (file) => tar(['-xzOf', tgz, `package/${file}`]);
+    const tgzName = readdirSync(dest).find((f) => f.endsWith('.tgz'));
+    const files = tar(['-tzf', tgzName], dest).trim().split(/\r?\n/).filter(Boolean).map((f) => f.replace(/^package\//, ''));
+    const read = (file) => tar(['-xzOf', tgzName, `package/${file}`], dest);
     const manifest = JSON.parse(read('package.json'));
 
     console.log(`\n${manifest.name}@${manifest.version}: ${files.length} files`);
@@ -85,6 +86,11 @@ try {
       else console.log(`  product.json: official (updates ${packed.desktop.updates})`);
       if (!readFileSync(join(pkgDir, 'product.json')).equals(productBefore)) problem(name, "the checkout's product.json was not restored after packing");
       if (!listed.has('studio/ui/dist/index.html')) problem(name, "Studio's editor is not built (studio/ui/dist)");
+      try {
+        verifyPackageNotices({ name, files: listed, manifest, read, root: pkgDir });
+      } catch (err) {
+        problem(name, err instanceof Error ? err.message : String(err));
+      }
     }
   }
 } finally {

@@ -1,3 +1,4 @@
+import { thirdPartyNotices } from '../../../scripts/third-party.mjs';
 import { defineConfig, normalizePath, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';
@@ -55,9 +56,26 @@ const scopeChat: PostcssPlugin = {
   },
 };
 
+function framinoMotionPages(): Plugin {
+  return {
+    // Render with Node before minification: the native pages embed runtime functions via toString().
+    name: 'framino-motion-pages',
+    resolveId(id) { if (id === 'virtual:framino-motion') return '\0' + id; },
+    async load(id) {
+      if (id !== '\0virtual:framino-motion') return;
+      const base = new URL('../../../skills/framino-launch/', import.meta.url);
+      const { motionAdapter } = await import(new URL('motion.mjs', base).href);
+      const pages = motionAdapter.registry.map((def: { id: string }) => ({
+        ...def, landscape: motionAdapter.render({ id: def.id }), portrait: motionAdapter.render({ id: def.id, aspectRatio: '9:16' }),
+      }));
+      return `export default ${JSON.stringify(pages)}`;
+    },
+  };
+}
+
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
-  plugins: [twoTrees(), react(), tailwind()],
+  plugins: [twoTrees(), framinoMotionPages(), react(), tailwind(), thirdPartyNotices(fileURLToPath(new URL('.', import.meta.url)), join(STUDIO, '../../..'), 'shell')],
   css: { postcss: { plugins: [scopeChat] } },
   /* one React for both trees (each would find its own package's otherwise) */
   resolve: { dedupe: ['react', 'react-dom', 'lucide-react'] },
