@@ -132,6 +132,12 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
       assert.match(html, /property="og:title"/);
       assert.match(html, /property="og:image" content="https:\/\/framino\.dev\/og\//);
       assert.match(html, /name="twitter:card" content="summary_large_image"/);
+      assert.match(html, /<link rel="icon" href="\/favicon\.svg" type="image\/svg\+xml">/);
+      assert.match(html, /<link rel="icon" href="\/favicon\.ico" sizes="32x32">/);
+      assert.match(html, /<link rel="icon" href="\/favicon-32x32\.png" sizes="32x32" type="image\/png">/);
+      assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png" sizes="180x180">/);
+      assert.match(html, /<link rel="manifest" href="\/site\.webmanifest">/);
+      assert.match(html, /<meta name="theme-color"/);
       assert.ok(!html.toLowerCase().includes('openfilm.dev'), `${check.path} must never link to openfilm.dev`);
       assert.ok(html.includes(check.titleIncludes), `${check.path} should include ${check.titleIncludes}`);
       for (const needle of check.mustContain) {
@@ -332,7 +338,66 @@ test('self-hosted Newsreader, Geist, and Geist Mono WOFF2 fonts serve with immut
   }
 });
 
-test('dist/public build output exists with SEO files, self-hosted fonts, OG cards, and all 10 verified MP4s', () => {
+test('brand icon and full favicon suite serve 200 OK with exact MIME types, dimensions, and manifest metadata', async () => {
+  const srv = await startTestServer();
+  try {
+    const svgRes = await fetch(`${srv.baseUrl}/favicon.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers.get('content-type') ?? '', /^image\/svg\+xml/);
+    const svgBody = await svgRes.text();
+    assert.match(svgBody, /<svg[^>]+viewBox="0 0 64 64"/);
+    assert.match(svgBody, /prefers-color-scheme:\s*dark/);
+    assert.match(svgBody, /#141916/);
+    assert.match(svgBody, /#98B59C/);
+
+    const icoRes = await fetch(`${srv.baseUrl}/favicon.ico`);
+    assert.equal(icoRes.status, 200);
+    assert.match(icoRes.headers.get('content-type') ?? '', /^image\/(?:x-icon|vnd\.microsoft\.icon)/);
+    const icoBuf = Buffer.from(await icoRes.arrayBuffer());
+    assert.ok(icoBuf.length > 100, 'favicon.ico should be non-empty');
+    assert.equal(icoBuf.readUInt16LE(0), 0, 'ICO reserved header must be 0');
+    assert.equal(icoBuf.readUInt16LE(2), 1, 'ICO type must be 1 (icon)');
+    const icoCount = icoBuf.readUInt16LE(4);
+    assert.ok(icoCount >= 2, `favicon.ico should pack at least 2 sizes, got ${icoCount}`);
+
+    /** @type {Array<[string, number, number]>} */
+    const pngChecks = [
+      ['/favicon-16x16.png', 16, 16],
+      ['/favicon-32x32.png', 32, 32],
+      ['/apple-touch-icon.png', 180, 180],
+      ['/icon-192.png', 192, 192],
+      ['/icon-512.png', 512, 512],
+    ];
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const [assetPath, expectedW, expectedH] of pngChecks) {
+      const res = await fetch(`${srv.baseUrl}${assetPath}`);
+      assert.equal(res.status, 200, `Expected 200 for ${assetPath}`);
+      assert.match(res.headers.get('content-type') ?? '', /^image\/png/, `Expected image/png for ${assetPath}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      assert.ok(buf.subarray(0, 8).equals(pngSig), `${assetPath} must have valid PNG signature`);
+      assert.equal(buf.readUInt32BE(16), expectedW, `${assetPath} width mismatch`);
+      assert.equal(buf.readUInt32BE(20), expectedH, `${assetPath} height mismatch`);
+    }
+
+    const manifestRes = await fetch(`${srv.baseUrl}/site.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get('content-type') ?? '', /^application\/(?:manifest\+json|json)/);
+    const manifestText = await manifestRes.text();
+    assert.ok(!manifestText.toLowerCase().includes('openfilm.dev'), 'site.webmanifest must not reference openfilm.dev');
+    const manifest = JSON.parse(manifestText);
+    assert.equal(manifest.name, 'Framino');
+    assert.equal(manifest.short_name, 'Framino');
+    assert.equal(manifest.theme_color, '#141916');
+    assert.equal(manifest.background_color, '#F5F6F0');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+    assert.ok(manifest.icons.some((i) => i.src === '/icon-192.png' && i.sizes === '192x192'));
+    assert.ok(manifest.icons.some((i) => i.src === '/icon-512.png' && i.sizes === '512x512'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('dist/public build output exists with SEO files, self-hosted fonts, brand icons, OG cards, and all 10 verified MP4s', () => {
   const distDir = join(APP_ROOT, 'dist', 'public');
   if (!existsSync(distDir)) {
     // Only assert if build has already run in this environment
@@ -346,6 +411,17 @@ test('dist/public build output exists with SEO files, self-hosted fonts, OG card
     'fonts/newsreader-latin-opsz-italic.woff2',
     'fonts/geist-latin-wght-normal.woff2',
     'fonts/geist-mono-latin-wght-normal.woff2',
+    'favicon.svg',
+    'favicon.ico',
+    'favicon-16x16.png',
+    'favicon-32x32.png',
+    'apple-touch-icon.png',
+    'icon-192.png',
+    'icon-512.png',
+    'site.webmanifest',
+    'brand/mark.svg',
+    'brand/logo-light.svg',
+    'brand/logo-dark.svg',
     'sitemap.xml',
     'robots.txt',
     'og/home.svg',

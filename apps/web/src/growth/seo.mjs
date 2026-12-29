@@ -2,6 +2,7 @@
 import { getAllCatalogEntries } from '../catalog/skills-catalog.mjs';
 import { getShowcaseEntries } from '../catalog/showcase.mjs';
 import { DEFAULT_LOCALE, getMessages, LOCALE_META, SUPPORTED_LOCALES } from '../i18n/index.mjs';
+import { BRAND_COLORS, BRAND_PATHS, renderBrandGlyphPrimitives } from '../web/brand-mark.mjs';
 
 /**
  * @typedef {import('../i18n/index.mjs').Locale} Locale
@@ -212,11 +213,12 @@ export function renderOgCardSvg({ title, subtitle, kicker, publicUrl }) {
   <rect x="48" y="48" width="1104" height="534" fill="none" stroke="#34483A" stroke-opacity="0.18" stroke-width="1.5"/>
   <rect x="48" y="48" width="1104" height="84" fill="#DCE9DD" fill-opacity="0.55"/>
   <line x1="48" y1="132" x2="1152" y2="132" stroke="#34483A" stroke-opacity="0.18" stroke-width="1.5"/>
-  <g fill="none" stroke="#34483A" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(84 68) scale(1.45)">
-    <path d="M11 24V10a3.5 3.5 0 0 1 3.5-3.5h2.5"/>
-    <path d="M7.5 14h10"/>
+  <g transform="translate(84 71) scale(0.59375)">
+    <path d="${BRAND_PATHS.tile}" fill="${BRAND_COLORS.tile}"/>
+    <path d="${BRAND_PATHS.rim}" fill="none" stroke="${BRAND_COLORS.rimLight}" stroke-width="1.8"/>
+    ${renderBrandGlyphPrimitives()}
   </g>
-  <text x="132" y="100" font-family="Geist, Inter, -apple-system, sans-serif" font-size="30" font-weight="600" letter-spacing="-1" fill="#34483A">framino</text>
+  <text x="134" y="100" font-family="Geist, Inter, -apple-system, sans-serif" font-size="30" font-weight="600" letter-spacing="-0.9" fill="#141916">Framino</text>
   <text x="1114" y="97" text-anchor="end" font-family="'Geist Mono', ui-monospace, monospace" font-size="17" fill="#34483A" fill-opacity="0.78">${safeKicker}</text>
   <text x="86" y="284" font-family="Newsreader, Georgia, serif" font-size="60" font-weight="500" letter-spacing="-1.4" fill="#141916">${safeTitle}</text>
   <text x="86" y="348" font-family="Geist, Inter, -apple-system, sans-serif" font-size="23" font-weight="400" fill="#48564D">${safeSub}</text>

@@ -1,0 +1,23 @@
+{
+  "name": "Framino",
+  "short_name": "Framino",
+  "description": "Agent-native local video creation toolkit for Codex and Claude Code.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F6F0",
+  "theme_color": "#141916",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

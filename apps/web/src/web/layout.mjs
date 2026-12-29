@@ -13,6 +13,7 @@ import {
   LOCALE_META,
   SUPPORTED_LOCALES,
 } from '../i18n/index.mjs';
+import { renderBrandTileSvg } from './brand-mark.mjs';
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
@@ -163,8 +164,14 @@ export function renderLayout({
   <meta name="twitter:title" content="${esc(seo.title)}">
   <meta name="twitter:description" content="${esc(seo.description)}">
   <meta name="twitter:image" content="${esc(seo.ogImage)}">
-  <meta name="theme-color" content="#F5F6F0">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231C2A21'/%3E%3Cg fill='none' stroke='%23F5F6F0' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M13 25V11a3 3 0 0 1 3-3h2'/%3E%3Cpath d='M10 16h8'/%3E%3C/g%3E%3C/svg%3E">
+  <meta name="theme-color" content="#F5F6F0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141916" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/favicon-32x32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/favicon-16x16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+  <link rel="manifest" href="/site.webmanifest">
   <link rel="preload" href="/fonts/newsreader-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles/framino.css">
@@ -177,7 +184,8 @@ export function renderLayout({
     <div class="container nav-bar">
       <div class="nav-left">
         <a class="brand-link" href="/" aria-label="${esc(m.common.homeAria)}">
-          <img src="/brand/logo-light.svg" alt="Framino" width="112" height="26">
+          ${renderBrandTileSvg({ size: 26, className: 'brand-mark', decorative: true })}
+          <span class="brand-wordmark">Framino</span>
         </a>
         <nav class="nav-links" aria-label="${esc(m.common.primaryNavAria)}">
           ${navHtml}
@@ -218,8 +226,9 @@ export function renderLayout({
     <div class="container">
       <div class="footer-grid">
         <div class="footer-brand-col">
-          <a class="brand-link" href="/">
-            <img src="/brand/logo-light.svg" alt="Framino" width="112" height="26">
+          <a class="brand-link" href="/" aria-label="${esc(m.common.homeAria)}">
+            ${renderBrandTileSvg({ size: 26, className: 'brand-mark', decorative: true })}
+            <span class="brand-wordmark">Framino</span>
           </a>
           <p class="footer-tagline">
             ${esc(m.footer.tagline)}

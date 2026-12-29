@@ -9,6 +9,7 @@
     "dev": "node src/server.mjs",
     "start": "node src/server.mjs",
     "build": "node scripts/build.mjs",
+    "icons:generate": "node scripts/generate-brand-icons.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "typecheck": "node scripts/typecheck.mjs",
     "test": "node --test \"test/**/*.test.mjs\""

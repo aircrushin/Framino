@@ -66,6 +66,7 @@ const MIME_TYPES = Object.freeze({
   '.xml': 'application/xml; charset=utf-8',
   '.mp4': 'video/mp4',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 });
 
 /** @param {ServerResponse} res @param {{ allowSameOriginFrame?: boolean, noStore?: boolean }} [opts] */
