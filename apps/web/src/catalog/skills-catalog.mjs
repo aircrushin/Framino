@@ -24,6 +24,7 @@ import { describeComponentProps, getMotionProtocol } from './protocol-consumer.m
  * @property {string[]} tags
  * @property {ComponentPropSpec[]} propSpecs
  * @property {Record<string, any>} defaultProps
+ * @property {string} coverPath
  * @property {string} installCommand
  * @property {string} previewCommand
  * @property {string} agentPromptExample
@@ -148,6 +149,7 @@ export function getAllCatalogEntries() {
       tags,
       propSpecs: describeComponentProps(def),
       defaultProps: { ...def.props },
+      coverPath: getSkillCoverPath(def.id),
       installCommand: isLive
         ? 'node skills/framino-launch/launch.mjs create ./my-launch --product "Your Product" --ratio 16:9'
         : 'node skills/framino-launch/install-kit.mjs <extracted-dir>/framino-launch-kit-1.0.0 --public-key <trusted-issuer.pem>',
@@ -161,6 +163,22 @@ export function getAllCatalogEntries() {
   }
 
   return entries;
+}
+
+/**
+ * Public URL path for a component's rendered 16:9 keyframe cover image.
+ * @param {string} slug
+ */
+export function getSkillCoverPath(slug) {
+  return `/media/skill-covers/${encodeURIComponent(slug)}.webp`;
+}
+
+/**
+ * Public URL path for a launch template's rendered 16:9 storyboard cover image.
+ * @param {string} id
+ */
+export function getTemplateCoverPath(id) {
+  return `/media/template-covers/${encodeURIComponent(id)}.webp`;
 }
 
 /**

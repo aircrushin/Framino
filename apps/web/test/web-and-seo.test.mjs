@@ -428,7 +428,14 @@ test('dist/public build output exists with SEO files, self-hosted fonts, brand i
     'media/framino-launch-16x9.mp4',
     'media/tracegrid-agent-workflow.mp4',
     'media/tracegrid-agent-workflow-poster.jpg',
+    'media/skill-covers/title-reveal.webp',
+    'media/skill-covers/kinetic-statement.webp',
+    'media/template-covers/saas-product-launch.webp',
   ]) {
     assert.ok(existsSync(join(distDir, rel)), `dist/public missing ${rel}`);
+  }
+  for (const entry of getAllCatalogEntries()) {
+    const rel = entry.coverPath.replace(/^\//, '');
+    assert.ok(existsSync(join(distDir, rel)), `dist/public missing component cover ${rel}`);
   }
 });

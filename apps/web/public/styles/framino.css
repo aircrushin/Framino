@@ -2117,45 +2117,60 @@ html:lang(ja) .facet-group-label {
 .skill-card-media {
   position: relative;
   aspect-ratio: 16 / 9;
-  background: var(--cream);
+  background: var(--well);
   border-bottom: 1px solid var(--hairline);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   overflow: hidden;
-  color: var(--forest);
 }
 
-.skill-cat-typography { background: #F1F3EC; }
-.skill-cat-product { background: #EEF2ED; }
-.skill-cat-data { background: #ECF2EE; }
-.skill-cat-transitions { background: #F0F1EC; }
-.skill-cat-branding { background: #ECF0EB; }
-.skill-cat-cta { background: #EEF3EC; }
-
-.skill-card-svg {
-  width: 84%;
-  height: 84%;
-  transition: transform 220ms var(--ease-out);
+.skill-card-cover,
+.template-card-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 280ms var(--ease-out);
 }
 
-.skill-card:hover .skill-card-svg {
-  transform: scale(1.04);
+.skill-card:hover .skill-card-cover,
+.template-card:hover .template-card-cover {
+  transform: scale(1.03);
 }
 
 .skill-card-badge-tl {
   position: absolute;
   top: 10px;
   left: 10px;
+  z-index: 2;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(10, 14, 12, 0.24);
+}
+
+.skill-card-badge-tl.pill-live {
+  background: rgba(220, 236, 224, 0.94);
+  color: #193D26;
+  border-color: rgba(25, 61, 38, 0.22);
+}
+
+.skill-card-badge-tl.pill-paid {
+  background: rgba(20, 28, 23, 0.86);
+  color: #F4F7F2;
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .skill-card-badge-br {
   position: absolute;
   bottom: 10px;
   right: 10px;
+  z-index: 2;
   padding: 3px 9px;
   border-radius: var(--radius-pill);
-  background: rgba(20, 25, 22, 0.8);
+  background: rgba(16, 20, 18, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
   color: #EFF3EE;
   font-size: 11px;
 }
@@ -2285,9 +2300,31 @@ html:lang(ja) .facet-group-label {
   transition: transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 
+.template-card-with-cover {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.template-card-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: var(--well);
+  border-bottom: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.template-card-body {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+
 a.template-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-sm);
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-md);
   border-color: var(--hairline-strong);
 }
 
@@ -2373,6 +2410,58 @@ a.template-card:hover {
   color: var(--studio-text-2);
   margin-top: 10px;
   max-width: 50ch;
+}
+
+.detail-cover-stage {
+  background: var(--well);
+  padding: 16px;
+}
+
+.detail-cover-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--studio-border);
+  background: #0A0C0B;
+}
+
+.detail-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.detail-cover-footer {
+  padding: 14px 18px 16px;
+  background: var(--studio-panel);
+  border-top: 1px solid var(--studio-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-cover-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detail-cover-caption {
+  font-size: 12px;
+  color: var(--studio-accent-bright);
+}
+
+.detail-cover-footer .private-spec-meta {
+  margin-bottom: 0;
+}
+
+.detail-cover-footer .private-spec-notice {
+  margin-top: 0;
+  padding-top: 10px;
 }
 
 .private-spec-notice {
@@ -3285,5 +3374,9 @@ html:lang(ja) .data-table th {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+  .skill-card:hover .skill-card-cover,
+  .template-card:hover .template-card-cover {
+    transform: none;
   }
 }

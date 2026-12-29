@@ -118,15 +118,19 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
           </div>
           <span class="pill pill-mint-dark">${esc(m.common.launchKitPriceBadge)}</span>
         </div>
-        <div class="private-spec-well">
-          <div class="private-spec-inner">
-            <div class="mono private-spec-meta">${esc(localCategory)} · ${entry.duration}s · ${esc(entry.aspectRatios.join(m.skillDetail.ratiosJoin))}</div>
-            <h2>${esc(localName)}</h2>
-            <p class="private-spec-desc">${esc(localDesc)}</p>
-            <p class="private-spec-notice">
-              ${esc(m.skillDetail.privateNotice)}
-            </p>
+        <div class="detail-cover-stage">
+          <div class="detail-cover-frame">
+            <img class="detail-cover-img" src="${esc(entry.coverPath)}" alt="${esc(fmt(m.skills.componentCoverAlt, { name: localName }))}" width="1280" height="720" loading="eager" decoding="async">
           </div>
+        </div>
+        <div class="detail-cover-footer">
+          <div class="detail-cover-meta-row">
+            <span class="mono detail-cover-caption">${esc(fmt(m.skillDetail.privateCoverCaption, { duration: entry.duration }))}</span>
+            <span class="mono private-spec-meta">${esc(localCategory)} · ${esc(entry.aspectRatios.join(m.skillDetail.ratiosJoin))}</span>
+          </div>
+          <p class="private-spec-notice">
+            ${esc(m.skillDetail.privateNotice)}
+          </p>
         </div>
       </div>
 
@@ -150,16 +154,23 @@ export function renderSkillDetailPage({ config, slug, signedInEmail = null, loca
 
   const relatedHtml = related.map((item) => {
     const relCopy = getComponentCopy(item.slug, locale);
+    const relName = relCopy?.name ?? item.name;
     return `
-    <a class="template-card related-card" href="/skills/${encodeURIComponent(item.slug)}">
-      <div class="template-card-head">
-        <strong>${esc(relCopy?.name ?? item.name)}</strong>
-        <span class="pill ${item.access === 'free' ? 'pill-live' : 'pill-paid'}">${esc(item.access === 'free' ? m.common.freeBadge : m.common.launchKitBadge)}</span>
+    <a class="template-card template-card-with-cover related-card" href="/skills/${encodeURIComponent(item.slug)}">
+      <div class="template-card-media">
+        <img class="template-card-cover" src="${esc(item.coverPath)}" alt="${esc(fmt(m.skills.componentCoverAlt, { name: relName }))}" width="1280" height="720" loading="lazy" decoding="async">
+        <span class="skill-card-badge-tl pill ${item.access === 'free' ? 'pill-live' : 'pill-paid'}">${esc(item.access === 'free' ? m.common.freeBadge : m.common.launchKitBadge)}</span>
+        <span class="skill-card-badge-br mono">${item.duration}s · ${esc(item.aspectRatios.join(' / '))}</span>
       </div>
-      <p class="template-card-desc">${esc(relCopy?.description ?? item.description)}</p>
-      <div class="skill-card-foot">
-        <span class="mono skill-card-props">${esc(item.slug)} · ${item.duration}s</span>
-        <span class="skill-card-cta">${esc(item.access === 'free' ? m.skills.previewBtn : m.skills.inspectBtn)} &#8594;</span>
+      <div class="template-card-body">
+        <div class="template-card-head">
+          <strong>${esc(relName)}</strong>
+        </div>
+        <p class="template-card-desc">${esc(relCopy?.description ?? item.description)}</p>
+        <div class="skill-card-foot">
+          <span class="mono skill-card-props">${esc(item.slug)} · ${item.duration}s</span>
+          <span class="skill-card-cta">${esc(item.access === 'free' ? m.skills.previewBtn : m.skills.inspectBtn)} &#8594;</span>
+        </div>
       </div>
     </a>`;
   }).join('');

@@ -100,6 +100,12 @@ for (const def of COMPONENT_CATALOG) {
 if (webTemplates.length !== TEMPLATE_CATALOG.length) {
   throw new Error(`Template catalog size mismatch: web=${webTemplates.length}, authoritative=${TEMPLATE_CATALOG.length}`);
 }
+for (const def of COMPONENT_CATALOG) {
+  assertExists(`media/skill-covers/${def.id}.webp`);
+}
+for (const tpl of TEMPLATE_CATALOG) {
+  assertExists(`media/template-covers/${tpl.id}.webp`);
+}
 for (const comp of protocol.components) {
   const preview = renderComponentPreview(comp.id, { aspectRatio: '16:9' });
   if (!preview.html.includes('window.film')) {

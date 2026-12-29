@@ -6,13 +6,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { COMPONENT_CATALOG, TEMPLATE_CATALOG } from '../../../skills/framino-launch/catalog.mjs';
 import { createWebApp } from '../src/app.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { getAllCatalogEntries, getCatalogEntry, getCatalogStats, getTemplateCatalogEntries } from '../src/catalog/skills-catalog.mjs';
+import { APP_ROOT, loadConfig } from '../src/config.mjs';
+import { getAllCatalogEntries, getCatalogEntry, getCatalogStats, getTemplateCatalogEntries, getTemplateCoverPath } from '../src/catalog/skills-catalog.mjs';
 import { getShowcaseEntries } from '../src/catalog/showcase.mjs';
 
 const LEGACY_DRIFTED_SLUGS = Object.freeze([
@@ -156,4 +156,81 @@ test('SSR detail routes and preview boundaries work for all 30 authoritative slu
   const boolPreview = await fetch(`${baseUrl}/api/skills/title-reveal/preview?ratio=16:9&prop_showGrid=false&prop_align=center`);
   assert.equal(boolPreview.status, 200);
   assert.match(await boolPreview.text(), /"showGrid":false/);
+});
+
+test('all 30 components and 5 templates map to unique local WebP covers and render cleanly without placeholder SVGs', async (t) => {
+  const webEntries = getAllCatalogEntries();
+  const webTemplates = getTemplateCatalogEntries();
+
+  const componentCoverPaths = new Set();
+  for (const entry of webEntries) {
+    assert.equal(entry.coverPath, `/media/skill-covers/${entry.slug}.webp`);
+    assert.equal(componentCoverPaths.has(entry.coverPath), false, `Duplicate component cover path: ${entry.coverPath}`);
+    componentCoverPaths.add(entry.coverPath);
+    const diskPath = join(APP_ROOT, 'public', entry.coverPath.replace(/^\//, ''));
+    assert.ok(existsSync(diskPath), `Missing component cover on disk: ${diskPath}`);
+    assert.ok(statSync(diskPath).size > 4_000, `Suspiciously tiny component cover: ${diskPath}`);
+    const header = readFileSync(diskPath).subarray(0, 12);
+    assert.equal(header.subarray(0, 4).toString('ascii'), 'RIFF', `Invalid RIFF header: ${diskPath}`);
+    assert.equal(header.subarray(8, 12).toString('ascii'), 'WEBP', `Invalid WEBP signature: ${diskPath}`);
+  }
+  assert.equal(componentCoverPaths.size, 30);
+
+  const templateCoverPaths = new Set();
+  for (const tpl of webTemplates) {
+    const coverPath = getTemplateCoverPath(tpl.id);
+    assert.equal(coverPath, `/media/template-covers/${tpl.id}.webp`);
+    assert.equal(templateCoverPaths.has(coverPath), false, `Duplicate template cover path: ${coverPath}`);
+    templateCoverPaths.add(coverPath);
+    const diskPath = join(APP_ROOT, 'public', coverPath.replace(/^\//, ''));
+    assert.ok(existsSync(diskPath), `Missing template cover on disk: ${diskPath}`);
+    assert.ok(statSync(diskPath).size > 10_000, `Suspiciously tiny template cover: ${diskPath}`);
+    const header = readFileSync(diskPath).subarray(0, 12);
+    assert.equal(header.subarray(0, 4).toString('ascii'), 'RIFF', `Invalid RIFF header: ${diskPath}`);
+    assert.equal(header.subarray(8, 12).toString('ascii'), 'WEBP', `Invalid WEBP signature: ${diskPath}`);
+  }
+  assert.equal(templateCoverPaths.size, 5);
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'framino-covers-test-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const config = loadConfig({
+    PORT: '0',
+    HOST: '127.0.0.1',
+    FRAMINO_PUBLIC_URL: 'https://framino.dev',
+    FRAMINO_PAYMENT_MODE: 'disabled',
+    FRAMINO_DATA_DIR: dataDir,
+  });
+  const app = createWebApp({ config });
+  const server = createServer((req, res) => { void app.handler(req, res); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const skillsRes = await fetch(`${baseUrl}/skills`);
+  assert.equal(skillsRes.status, 200);
+  const skillsHtml = await skillsRes.text();
+  assert.equal(skillsHtml.includes('skill-card-svg'), false, '/skills must not render legacy category placeholder SVGs');
+
+  const eagerMatches = skillsHtml.match(/class="skill-card-cover"[^>]*loading="eager"/g) ?? [];
+  const lazyMatches = skillsHtml.match(/class="skill-card-cover"[^>]*loading="lazy"/g) ?? [];
+  assert.equal(eagerMatches.length, 6, 'First 6 component covers should use loading="eager"');
+  assert.equal(lazyMatches.length, 24, 'Remaining 24 component covers should use loading="lazy"');
+
+  for (const coverPath of [...componentCoverPaths, ...templateCoverPaths]) {
+    assert.ok(skillsHtml.includes(`src="${coverPath}"`), `/skills HTML missing cover image ${coverPath}`);
+    const res = await fetch(`${baseUrl}${coverPath}`);
+    assert.equal(res.status, 200, `Cover asset ${coverPath} must return HTTP 200`);
+    assert.equal(res.headers.get('content-type'), 'image/webp', `Cover asset ${coverPath} must serve image/webp`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.ok(buf.length > 4_000, `Cover asset ${coverPath} returned empty/truncated body`);
+  }
+
+  // Every paid component detail page must display its own bespoke cover image.
+  for (const entry of webEntries.filter((e) => e.access === 'paid')) {
+    const detailRes = await fetch(`${baseUrl}/skills/${encodeURIComponent(entry.slug)}`);
+    assert.equal(detailRes.status, 200);
+    const detailHtml = await detailRes.text();
+    assert.ok(detailHtml.includes(`class="detail-cover-img" src="${entry.coverPath}"`), `/skills/${entry.slug} missing detail cover image`);
+  }
 });
