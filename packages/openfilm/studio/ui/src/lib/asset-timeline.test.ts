@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assetClipElement, assetClipKindOf, assetDropInsert, assetDropPreview, assetDropSpot, assetDropTargetOf, assetFitBox, assetPageFit, assetRunInsert, soundLaneHit } from './asset-timeline.ts';
+import { filmHtml, readFilmFile } from '../../../../src/film-doc.mjs';
+import { applyOps } from '../../../server/ops.mjs';
+import { assetClipElement, assetClipKindOf, assetDropInsert, assetDropPreview, assetDropSpot, assetDropTargetOf, assetFitBox, assetPageFit, assetRunInsert, assetRunMs, soundLaneHit } from './asset-timeline.ts';
+import { exactRate, setTimecodeFps, timecodeFps } from './timecode.ts';
 import type { TimelineTrack } from './timeline-layout.ts';
 
 /* A file from the media pane lands on the row under the pointer when it is a track of its kind (a sound on a sound
@@ -104,6 +107,40 @@ test('files dropped from the computer go one after another on one track, each fr
   assert.deepEqual('inserts' in onto && onto.inserts.map((i) => i.track), [0, 0]);
   /* a document is not a clip */
   assert.deepEqual(assetRunInsert([{ path: 'assets/notes.txt', kind: 'other' }], tracks, null, 0), { error: 'not-clip' });
+});
+
+test('a batch of videos cuts directly from one file to the next after film.html rounds to milliseconds (#913)', () => {
+  const saved = timecodeFps();
+  const stage = { w: 1920, h: 1080 };
+  try {
+    for (const [fps, durationMs] of [[23.976, 1010], [29.97, 1040], [30, 1040], [59.94, 1010], [60, 1010]] as const) {
+      setTimecodeFps(fps);
+      const rate = exactRate(fps);
+      const files = [{ ...video, path: 'a.mp4', durationMs }, { ...video, path: 'b.mp4', durationMs: 2000 }];
+      const run = assetRunInsert(files, [], null, 0);
+      assert.ok('inserts' in run);
+      const ops = run.inserts.map(({ element, track, at }) => ({ op: 'insert', clip: element, track, at }));
+      const { doc, problems } = readFilmFile(filmHtml(applyOps({ stage, tracks: [] }, ops as never)));
+      assert.deepEqual(problems, []);
+      const clips = doc!.tracks[0]!.clips;
+      const start = Number(clips[1]!.at);
+      const cutFrameTime = Math.ceil(durationMs * rate / 1000) / rate;
+      assert.ok(start >= durationMs / 1000, `${fps}: next shot must not overlap outgoing shot`);
+      assert.ok(start <= cutFrameTime, `${fps}: next shot starts on or before the cut frame sample (${start} <= ${cutFrameTime})`);
+      assert.equal(assetRunMs(files, 0), Math.round(start * 1000) + 2000);
+    }
+  } finally { setTimecodeFps(saved); }
+});
+
+test('a run that exactly fits its preview stays on the chosen track and audio keeps its own timing (#913)', () => {
+  const files = [{ ...video, durationMs: 1040 }, { ...video, durationMs: 1000 }];
+  const spot = { lane: 0, band: 'body' } as const;
+  const insert = (endMs: number) => assetRunInsert(files, [row(0, 'video', [[endMs, 5000]])], spot, 0);
+  const fit = insert(2066), taken = insert(2065);
+  assert.deepEqual('inserts' in fit && fit.inserts.map((i) => i.track), [0, 0]);
+  assert.deepEqual('inserts' in taken && taken.inserts.map((i) => i.track), [{ insert: 0 }, 0]);
+  const audio = assetRunInsert([{ ...sound, durationMs: 1040 }, sound], [], null, 0);
+  assert.equal('inserts' in audio && audio.inserts[1]!.at, 1.067);
 });
 
 test('a sound dropped on the picture goes on a free sound track, else a new one below every other', () => {

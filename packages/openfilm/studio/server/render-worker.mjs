@@ -14,6 +14,8 @@
  */
 import { render } from '../../src/render.mjs';
 import { BrowserPool, browserFailed } from '../../src/browser-pool.mjs';
+import { loadFailed } from '../../src/host.mjs';
+import { keepRendering } from '../../src/render-retry.mjs';
 
 /* Studio gone (it stopped, or was ended): nothing will take this render, and its browsers and encoders end with it */
 process.on('disconnect', () => process.exit(1));
@@ -37,7 +39,8 @@ if (process.argv.includes('--pool')) {
           await say({ type: 'done', id, result });
           return;
         } catch (e) {
-          if (tries > 1 || signal.aborted || !browserFailed(e)) throw e;
+          const maxTries = loadFailed(e) ? 4 : 2;
+          if (tries >= maxTries || signal.aborted || !(browserFailed(e) || loadFailed(e))) throw e;
           process.stderr.write(`openfilm: ${e instanceof Error ? e.message.split('\n')[0] : e}: drawn again in new browsers\n`);
         }
       }
@@ -65,19 +68,15 @@ if (process.argv.includes('--pool')) {
     const abort = new AbortController();
     process.on('message', (/** @type {{ type?: string }} */ m) => { if (m?.type === 'cancel') abort.abort(); });
     try {
-      let result;
-      for (let tries = 1; ; tries++) {
-        try {
-          result = await render(args, {
-            ...opts, signal: abort.signal,
-            onProgress: (/** @type {number} */ done, /** @type {number} */ total) => { process.send?.({ type: 'progress', done, total }); },
-          });
-          break;
-        } catch (e) {
-          if (tries > 1 || abort.signal.aborted || !browserFailed(e)) throw e;
-          process.stderr.write(`openfilm: ${e instanceof Error ? e.message.split('\n')[0] : e}: drawn again in a new browser\n`);
-        }
-      }
+      const result = await keepRendering((start, onKept, onBrowsers) => render(args, {
+        ...opts, ...start, signal: abort.signal, onKept, onBrowsers,
+        onProgress: (/** @type {number} */ done, /** @type {number} */ total) => { process.send?.({ type: 'progress', done, total }); },
+      }), {
+        signal: abort.signal,
+        onRetry: ({ error }) => {
+          process.stderr.write(`openfilm: ${error.message.split('\n')[0]}: drawn again in new browsers\n`);
+        },
+      });
       await say({ type: 'done', result });
       process.exit(0);
     } catch (e) {

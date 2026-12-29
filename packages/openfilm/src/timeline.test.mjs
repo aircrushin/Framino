@@ -1411,6 +1411,35 @@ c2
   }
 });
 
+test('a full-size WebVTT cue positions its text relative to its region (#892)', { timeout: 60_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-caption-region-position-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'bg.html'), page('bg', 2));
+  writeFileSync(join(dir, 'text.vtt'), `WEBVTT
+
+REGION
+id:low
+width:50%
+viewportanchor:25%,90%
+
+00:00:00.000 --> 00:00:02.000 region:low size:100% position:30%,line-left align:start
+Hello
+`);
+  writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 320, h: 180 }, tracks: [
+    { clips: [], captions: { src: 'text.vtt' } }, { clips: [{ id: 'bg', src: 'bg.html' }] },
+  ] }));
+  const s = await open(dir);
+  t.after(() => s.close());
+  await s.film.seek(1);
+  const layout = await s.film.page.locator('.cue-text').evaluate((el) => {
+    const region = el.closest('.cue-region')?.getBoundingClientRect();
+    const cue = el.parentElement.getBoundingClientRect();
+    return [region?.left, region?.width, cue.left, cue.width, el.getBoundingClientRect().left];
+  });
+  // The region starts at 80px. The cue starts another 30% of its 160px in and fills the remaining 70%.
+  assert.deepEqual(layout, [80, 160, 128, 112, 128]);
+});
+
 test('a clip that is not on draws none of its filter (Chromium paints a hidden element\'s filter, a mask\'s stroke with it)', { timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-hidden-filter-'));
   writeFileSync(join(dir, 'bg.html'), '<!doctype html><body style="margin:0;background:#000"><script>window.film={duration:3,width:320,height:180,frame(){}}</script></body>');

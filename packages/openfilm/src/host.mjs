@@ -525,6 +525,17 @@ const READY_MS = 60_000;
 
 /** How many times a page is loaded when the system has no network buffer for it (FilmPage.open). */
 const OPEN_TRIES = 3;
+/** What stops a page from loading for a moment, in Playwright's words: its address is on this computer, where nothing
+ *  but the computer itself (short of buffers or sockets, asleep, its network changing) cuts it off (#899). */
+const LOAD_CUT_OFF = /^page\.goto: net::ERR_(?:ABORTED|CONNECTION_(?:ABORTED|CLOSED|RESET|TIMED_OUT)|EMPTY_RESPONSE|INSUFFICIENT_RESOURCES|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|TIMED_OUT)\b/;
+
+/** Whether a page did not load in time, or was cut off as it did, in Playwright's words: the computer was too busy, for its
+ *  files are on it (#899). One that waited for an address elsewhere says so in the host's own words (FilmPage.open), and another
+ *  try would wait the same. @param {unknown} e */
+export const loadFailed = (e) => e instanceof Error && ((e.name === 'TimeoutError' && /^page\.goto:/.test(e.message)) || LOAD_CUT_OFF.test(e.message));
+
+/** What a page's `load` waits for: not the requests its scripts make. */
+const HOLDS_LOAD = new Set(['document', 'stylesheet', 'script', 'image', 'font', 'media']);
 
 /** How long a frame's picture may take once it is drawn. */
 const CAPTURE_MS = 30_000;
@@ -580,7 +591,7 @@ const stuck = async (/** @type {import('playwright-core').Page} */ page) =>
 
 /** One web page in one browser tab. */
 export class FilmPage {
-  static async open(browser, origin, entry, { scale = 1, size = null, transparent = false, black = false, offline = false, network = {}, waitMs = 10_000, readyMs = READY_MS, onVideoNotShown = videoNotShown } = {}) {
+  static async open(browser, origin, entry, { scale = 1, size = null, transparent = false, black = false, offline = false, network = {}, loadMs = 60_000, waitMs = 10_000, readyMs = READY_MS, onVideoNotShown = videoNotShown } = {}) {
     const film = new FilmPage();
     film.problems = [];
     film.onVideoNotShown = onVideoNotShown;
@@ -593,6 +604,30 @@ export class FilmPage {
     film.context = await browser.newContext({ viewport: laid, deviceScaleFactor: scale });
     film.page = await film.context.newPage();
     const problems = film.problems;
+    // Remote assets can carry signed query parameters. Keep the origin and path in errors without logging credentials.
+    const resourceName = (/** @type {string} */ raw) => {
+      try {
+        const u = new URL(raw);
+        if (u.origin === origin) return raw;
+        if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin + u.pathname;
+      } catch { /* truncated or non-URL */ }
+      return '';
+    };
+    film.loading = new Map();
+    let requestSeq = 0;
+    film.page.on('request', (r) => { if (r.resourceType() !== 'media') film.loading.set(r, ++requestSeq); });
+    const doneLoading = (r) => { film.loading.delete(r); };
+    film.page.on('requestfinished', doneLoading);
+    film.page.on('requestfailed', doneLoading);
+    /* sound and video asked for elsewhere, until they answer: a page loads no further without them either */
+    const unanswered = new Set();
+    film.page.on('request', (r) => { if (r.resourceType() === 'media' && /^https?:/.test(r.url()) && !r.url().startsWith(origin + '/')) unanswered.add(r); });
+    for (const event of ['response', 'requestfailed']) film.page.on(event, (r) => { unanswered.delete(event === 'response' ? r.request() : r); });
+    /* the addresses outside the project a page is still loading from, once nothing of its own is left to load */
+    const waitsFor = () => {
+      const left = [...film.loading.keys(), ...unanswered].filter((r) => HOLDS_LOAD.has(r.resourceType())).map((r) => r.url());
+      return left.some((u) => u.startsWith(origin + '/')) ? [] : [...new Set(left.map(resourceName).filter(Boolean))];
+    };
     film.page.on('pageerror', (e) => problems.push({ kind: 'error', message: e.message }));
     film.page.on('console', (m) => { if (m.type() === 'error' && !/status of 404/.test(m.text())) problems.push({ kind: 'console', message: m.text() }); }); // 404s are reported by URL below
     film.page.on('requestfailed', (r) => {
@@ -637,11 +672,18 @@ export class FilmPage {
     };
     /* Windows can briefly run out of network buffers while loading either the page or a module it needs to
        initialize window.film. goto() still succeeds when only the module failed, so both steps belong to the retry.
+       A load cut off (LOAD_CUT_OFF) is tried again the same way.
        Keep only the last attempt's problems; permanent errors are never retried. */
     for (let tries = 1; ; tries++) {
       problems.length = 0;
       try {
-        await film.page.goto(new URL(entry, origin + '/').href, { waitUntil: 'load', timeout: 60_000 });
+        await film.page.goto(new URL(entry, origin + '/').href, { waitUntil: 'load', timeout: loadMs }).catch((e) => {
+          /* its own files are on this computer, and come when it is less busy (render-retry.mjs tries again); an address
+             elsewhere that does not answer is named, and not waited for all over again */
+          const elsewhere = e instanceof Error && e.name === 'TimeoutError' ? waitsFor() : [];
+          if (!elsewhere.length) throw e;
+          throw new FrameError(`${entry.startsWith('__film/') ? 'the film' : entry} did not load within ${loadMs / 1000} s: no answer from ${elsewhere.join(', ')}. Keep a copy of it in the project, or take it out of the page`);
+        });
         try {
           await film.page.waitForFunction(() => window.film && typeof window.film.frame === 'function', null, { timeout: waitMs, polling: 50 });
         } catch {
@@ -649,8 +691,9 @@ export class FilmPage {
         }
         break;
       } catch (e) {
-        if (tries === OPEN_TRIES || !/net::ERR_NO_BUFFER_SPACE/.test(String(e?.message))) {
-          await film.context.close();
+        if (tries === OPEN_TRIES || !(/net::ERR_NO_BUFFER_SPACE/.test(String(e?.message)) || LOAD_CUT_OFF.test(String(e?.message)))) {
+          /* a browser gone already has nothing to close */
+          await film.context.close().catch(() => {});
           throw e;
         }
         await new Promise((r) => setTimeout(r, 500 * tries));

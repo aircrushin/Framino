@@ -133,3 +133,7 @@ export declare function fittedFade(fade: readonly [number, number] | null | unde
 export declare function pictureRect(kind: FilmClipKind | null, own: { w: number; h: number } | null | undefined, stage: { w: number; h: number }, box?: FilmBox | null): { x: number; y: number; w: number; h: number; r: number };
 /** A style attribute's declarations, in order: `[property, value]`, the property in lower case. */
 export declare function declarations(style: string): [string, string][];
+/** What a film.html in other letters than UTF-8 is refused with. */
+export declare const NOT_UTF8: string;
+/** A film.html from its bytes, read only as strict UTF-8 (`utf8` false: it is in other letters). */
+export declare function readFilmUtf8(bytes: Uint8Array): { text: string; value: FilmDoc | null; doc: FilmDoc | null; problems: string[]; utf8: boolean };

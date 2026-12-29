@@ -21,6 +21,8 @@ export interface PageNetwork { allow?: readonly string[]; fetch?(url: string, he
 export declare class FrameError extends Error {}
 /** A film whose video frames this browser never showed, drawn again in browsers that show video another way. */
 export declare class VideoNotShown extends FrameError {}
+/** Whether a page did not load in time, or was cut off as it did, in Playwright's words. */
+export declare function loadFailed(e: unknown): boolean;
 /** A film's video frames were never seen: on Windows, browsers opened from now on show video another way. Whether they will. */
 export declare function videoNotShown(): Promise<boolean>;
 /** A page's facts once ready: its length (null: it has no end), and its viewport (its own size, or 1920 × 1080 when it says none). */
@@ -29,7 +31,7 @@ export interface FilmMeta { duration: number | null; width: number; height: numb
 /** One sound of the film as the built-in timeline plays it: `src` a path on the film's origin, placed at film second `at`, its source seconds [from, to). */
 export interface FilmSound { clip: string; src: string; at: number; from: number; to?: number; volume: number; speed: number }
 export declare class FilmPage {
-  static open(browser: Browser, origin: string, entry: string, opts?: { scale?: number; size?: { w: number; h: number } | null; transparent?: boolean; black?: boolean; readyMs?: number; offline?: boolean; network?: PageNetwork; waitMs?: number; onVideoNotShown?: () => Promise<boolean> }): Promise<FilmPage>;
+  static open(browser: Browser, origin: string, entry: string, opts?: { scale?: number; size?: { w: number; h: number } | null; transparent?: boolean; black?: boolean; loadMs?: number; readyMs?: number; offline?: boolean; network?: PageNetwork; waitMs?: number; onVideoNotShown?: () => Promise<boolean> }): Promise<FilmPage>;
   page: Page;
   meta: FilmMeta;
   problems: Array<{ kind: string; message: string }>;

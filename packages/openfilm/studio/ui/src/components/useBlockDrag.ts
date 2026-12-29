@@ -23,6 +23,7 @@ import {
   dragCompanions,
   dragLifted,
   flushShiftMs,
+  videoCutIds,
   groupLaneShift,
   MIN_BLOCK_MS,
   moveDestFor,
@@ -71,11 +72,11 @@ const isSound = (b: { kind: string }) => b.kind === 'voice' || b.kind === 'sfx' 
 
 function dropLanesOf(lanes: readonly TimelineTrack[], except: readonly string[]): DropLane[] {
   const skip = new Set(except);
-  const occupied = new Map<number, { startMs: number; endMs: number }[]>();
+  const occupied = new Map<number, { startMs: number; endMs: number; clipId?: string }[]>();
   for (const lane of lanes) {
     if (lane.docIndex == null) continue;
     const ranges = occupied.get(lane.docIndex) ?? [];
-    for (const b of lane.blocks) if (!skip.has(b.id)) ranges.push({ startMs: b.startMs, endMs: b.endMs });
+    for (const b of lane.blocks) if (!skip.has(b.id)) ranges.push({ startMs: b.startMs, endMs: b.endMs, ...(b.clipId ? { clipId: b.clipId } : {}) });
     occupied.set(lane.docIndex, ranges);
   }
   return lanes.map((lane) => ({
@@ -481,7 +482,7 @@ export function useBlockDrag(opts: {
        */
       const destLane = drop.action === 'move' ? singleLanes.find((l) => l.docIndex === drop.trackIndex) : singleLanes[homeLaneIndex];
       const flush = !grouped && snapping && drop.action !== 'insert'
-        ? flushShiftMs({ startMs: out.startMs, endMs: out.endMs }, destLane?.occupied ?? [], SNAP_THRESHOLD_PX / pxPerMs)
+        ? flushShiftMs({ startMs: out.startMs, endMs: out.endMs, ...(block.clipId ? { clipId: block.clipId } : {}) }, destLane?.occupied ?? [], SNAP_THRESHOLD_PX / pxPerMs, videoCutIds(m))
         : null;
       /* a copy (⌥ at the press, often still held) is always put down: ⌥ inserts only a move */
       const editMode: MoveMode = copy ? 'place' : moveEditMode(altNow);

@@ -8,8 +8,10 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { dirname, posix, relative, sep } from 'node:path';
+import { FILM_FILE, readFilmFile } from '../../src/film-doc.mjs';
+import { writeAtomic } from './atomic.mjs';
 import { FileError, inside, trashFile } from './files.mjs';
 import { filesWritten } from './person-edits.mjs';
 
@@ -19,6 +21,26 @@ const PAGE = /\.html?$/i;
 export const revOf = (/** @type {string | Buffer} */ bytes) => createHash('sha1').update(bytes).digest('hex');
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * A text write of a film.html refused before it lands (#850): film.html files (the project's and any timeline/part's)
+ * must be UTF-8 and parse as a film; anything else is refused with line numbers.
+ * @param {unknown} rel @param {unknown} text @param {{ bytewise?: boolean }} [how]
+ */
+export function validateTextFile(rel, text, { bytewise = false } = {}) {
+  if (typeof rel !== 'string' || typeof text !== 'string') return null;
+  const parts = posix.normalize(rel.replaceAll('\\', '/')).split('/');
+  if (parts[parts.length - 1]?.toLowerCase() !== FILM_FILE || parts.includes('.film')) return null;
+  try {
+    if (bytewise) return { status: 415, message: `${rel} is not in UTF-8: save it as UTF-8 first` };
+    if (text.includes('\u0000')) return { status: 422, message: `${rel} has NUL bytes (often UTF-16 written as UTF-8)` };
+    if (!text.trim()) return { status: 422, message: `${rel} is empty` };
+    const { doc, problems } = readFilmFile(text);
+    return doc ? null : { status: 422, message: problems.slice(0, 5).join('\n') || `${rel} cannot be read` };
+  } catch (e) {
+    return { status: 422, message: `${rel} cannot be read: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
 
 /**
  * A page's text: UTF-8 (a mark at its start kept), else one byte a character (an older page's own encoding, read and
@@ -64,21 +86,25 @@ export async function readPage(root, rel) {
  */
 export async function writePage(root, rel, text, expect, { undo = false } = {}) {
   const abs = pagePath(root, rel);
+  const cleanRel = relative(root, abs).split(sep).join('/');
   const bytes = existsSync(abs) ? await readFile(abs) : null;
   const now = bytes ? revOf(bytes) : null;
   if (now !== expect) {
     throw new FileError(expect == null ? `${rel} is there already` : `${rel} was changed since (by the agent, or in another window)`, 409);
   }
   if (text == null) {
-    if (bytes) await trashFile(root, /** @type {string} */ (rel));
-    filesWritten(root, { [/** @type {string} */ (rel)]: bytes }, { [/** @type {string} */ (rel)]: null }, { undo });
+    if (bytes) await trashFile(root, cleanRel);
+    filesWritten(root, { [cleanRel]: bytes }, { [cleanRel]: null }, { undo });
     return { rev: null };
   }
   if (typeof text !== 'string') throw new FileError('the page\'s text, please');
-  const out = encode(text, bytes ? decode(bytes).bytewise : false, /** @type {string} */ (rel));
+  const bytewise = bytes ? decode(bytes).bytewise : false;
+  const refused = validateTextFile(cleanRel, text, { bytewise });
+  if (refused) throw new FileError(refused.message, refused.status);
+  const out = encode(text, bytewise, cleanRel);
   await mkdir(dirname(abs), { recursive: true });
-  await writeFile(abs, out);
+  await writeAtomic(abs, out);
   /* kept over an agent's write of the page from an older copy (person-edits.mjs), as the bytes written */
-  filesWritten(root, { [/** @type {string} */ (rel)]: bytes }, { [/** @type {string} */ (rel)]: out }, { undo });
+  filesWritten(root, { [cleanRel]: bytes }, { [cleanRel]: out }, { undo });
   return { rev: revOf(out) };
 }

@@ -47,6 +47,60 @@ const url = (src) => new URL(srcHref(src), location.href);
 /* an editor's preview (`?film-missing=skip`) plays on past a clip whose file is not there: the clip keeps its time,
    but is neither loaded, drawn nor heard. Anything else (a check, an export) says the missing file and stops */
 const SKIP_MISSING = new URL(location.href).searchParams.get('film-missing') === 'skip';
+
+/* Keep a page clip's backdrop-filter scoped to its own picture over footage (never blurring video/still layers beneath
+   it), while preserving blur over another page clip below it. Read after the page draws its first frame and again on edits. */
+const pageBlur = new WeakMap();
+let blurEpoch = 0, hasFootage = false;
+function blursBehind(doc) {
+  if (!doc?.defaultView) return false;
+  const cached = pageBlur.get(doc);
+  if (cached?.epoch === blurEpoch) return cached.blurs;
+  let blurs = false;
+  for (const el of doc.querySelectorAll('*')) {
+    const cs = doc.defaultView.getComputedStyle(el);
+    const filter = cs.backdropFilter || cs.webkitBackdropFilter;
+    if (filter && filter !== 'none') { blurs = true; break; }
+  }
+  pageBlur.set(doc, { epoch: blurEpoch, blurs });
+  return blurs;
+}
+
+const activeAt = (o, t) => !o.hidden && !o.disabled && !o.missing && t >= o.at && t < o.end;
+
+/* Reordering a track changes its z-index (dress), but keeps its iframe in the original section to avoid a
+   reload. Only clips on the same track are stacked in DOM order. Do not isolate a page from a lower page. */
+function overFootage(c, t) {
+  let footage = false;
+  for (const o of clips) {
+    if (o === c || !o.el || o.ti < c.ti || !activeAt(o, t)) continue;
+    if (o.ti === c.ti && !(c.el.compareDocumentPosition(o.el) & Node.DOCUMENT_POSITION_PRECEDING)) continue;
+    if (o.kind === 'page') return false;
+    if (o.kind === 'video' || o.kind === 'still') footage = true;
+  }
+  return footage;
+}
+
+/* Restore the exact declaration, including an explicit auto or a value inherited from a class. Do this
+   before applying edits, so an opacity newly written by the author is never mistaken for ours. */
+function restoreBackdrop(c) {
+  const saved = c.backdrop;
+  if (!saved) return;
+  c.el.style.setProperty('will-change', saved.value, saved.priority);
+  c.backdrop = null;
+}
+
+function keepBlurToItsOwnPicture(c, t) {
+  if (!hasFootage || !blursBehind(c.win?.document) || !overFootage(c, t)) return restoreBackdrop(c);
+  if (c.backdrop) return;
+  const style = c.el.style;
+  const current = getComputedStyle(c.el).willChange;
+  if (current.split(',').some((s) => s.trim() === 'opacity')) return;
+  c.backdrop = { value: style.willChange, priority: style.getPropertyPriority('will-change') };
+  /* auto is only valid on its own. Keep any existing hints while making the clip a backdrop root. */
+  style.setProperty('will-change', !current || current === 'auto' ? 'opacity' : `${current}, opacity`, c.backdrop.priority);
+}
+
 const ready = (a) => Promise.resolve(typeof a.ready === 'function' ? a.ready() : a.ready);
 
 /**
@@ -244,6 +298,7 @@ function moving(c) {
  */
 function wear(c, css) {
   if (c.css === css) return;
+  restoreBackdrop(c);
   /* its own opacity may change: the fade is taken off, its base read again, and put back at once (a frame between
      showed the clip whole where its fade has it faint, as an inspector's value is dragged) */
   unfade(c);
@@ -258,6 +313,7 @@ function wear(c, css) {
 /** A clip's look, as the file says it (its class and its own CSS), then its place and whether it shows. */
 function dress(c, row) {
   if (!c.el) return;
+  restoreBackdrop(c);
   if ((c.el.getAttribute('class') ?? '') !== (row.class ?? '')) { unfade(c); c.base = undefined; c.el.setAttribute('class', row.class ?? ''); refade(c); }
   wear(c, row.style ?? '');
   /* how long it is on the film, for an animation timed from its end */
@@ -857,6 +913,7 @@ function wakePage(c) {
  * its own files are in: a request cut short is a failed one, which a host reports.
  */
 function restPage(c) {
+  restoreBackdrop(c);
   pagesAwake.delete(c);
   c.awake = c.waking = null;
   c.win = c.child = null;
@@ -1130,6 +1187,7 @@ async function loadAll(list) {
 const loading = (async () => {
   const captionsRead = syncCaptions(doc);
   clips.push(...await loadAll(doc.tracks.flatMap((track, ti) => track.clips.map((row, ci) => ({ row, track, ti, el: elements[ti][ci] })))));
+  hasFootage = clips.some((c) => c.kind === 'video' || c.kind === 'still');
   await captionsRead;
   hear();
 })();
@@ -1251,6 +1309,7 @@ async function drawClip(c, t, live, play, turn, coming, going) {
     c.win.filmHost?.settle?.(local);
     held(c, local);
   }
+  keepBlurToItsOwnPicture(c, t);
 }
 
 /**
@@ -1382,7 +1441,6 @@ function cueElement(layer, cue) {
   let into = layer.el;
   if (at.mode === 'auto') {
     into = layer.el.querySelector(':scope > .cue-auto') ?? layer.el.appendChild(Object.assign(document.createElement('div'), { className: 'cue-auto' }));
-    Object.assign(box.style, { width: at.width + '%', marginLeft: at.left + '%', alignSelf: 'flex-start' });
   } else if (at.mode === 'region') {
     const r = layer.regions.get(at.region);
     into = layer.el.querySelector(`:scope > .cue-region[data-region="${CSS.escape(at.region)}"]`) ?? layer.el.appendChild(Object.assign(document.createElement('div'), { className: 'cue-region' }));
@@ -1390,6 +1448,10 @@ function cueElement(layer, cue) {
     Object.assign(into.style, { left: r.left + '%', top: r.top + '%', width: r.width + '%', height: r.height + '%' });
   } else {
     Object.assign(box.style, { left: at.left + '%', width: at.width + '%', ...(at.top != null ? { top: at.top + '%' } : { bottom: at.bottom + '%' }), ...(at.shift ? { transform: `translateY(${at.shift}%)` } : {}) });
+  }
+  // Both stacks lay out a cue relative to their own width.
+  if (at.mode === 'auto' || at.mode === 'region') {
+    Object.assign(box.style, { width: at.width + '%', marginLeft: at.left + '%', alignSelf: 'flex-start' });
   }
   into.append(box);
   return box;
@@ -1559,6 +1621,9 @@ async function change(value, look) {
     c.node.remove();
   }
   clips.splice(0, clips.length, ...records);
+  /* what a page clip's backdrop-filter may reach is read again (keepBlurToItsOwnPicture) */
+  blurEpoch++;
+  hasFootage = records.some((c) => c.kind === 'video' || c.kind === 'still');
   hear();
   window.__filmEditor.stage.updated?.();
   return true;

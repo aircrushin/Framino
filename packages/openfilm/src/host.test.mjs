@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { get } from 'node:http';
+import { createServer, get } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { launch, listenLocal, presentsVideo, serve, vulkanFirst } from './host.mjs';
+import { FilmPage, FrameError, launch, listenLocal, loadFailed, presentsVideo, serve, vulkanFirst } from './host.mjs';
 import { locate } from './shared.mjs';
 
 test('cancelled media requests close their files so the project can be renamed', { timeout: 10000 }, async (t) => {
@@ -295,5 +295,37 @@ test('a browser shows a paused video\'s frame once sought; one that never presen
     assert.equal(await presentsVideo(/** @type {any} */ (wrong)), false);
   } finally {
     await browser.close();
+  }
+});
+
+test('page load timeout waiting on an external URL names the host and is not retried as passing (#899)', { timeout: 60_000 }, async () => {
+  assert.equal(loadFailed(Object.assign(new Error('page.goto: Timeout 60000ms exceeded.'), { name: 'TimeoutError' })), true);
+  assert.equal(loadFailed(new Error('page.goto: net::ERR_ABORTED; maybe frame was detached?')), true);
+  assert.equal(loadFailed(new FrameError('index.html did not load within 1 s: no answer from http://127.0.0.1:9/slow.js')), false);
+
+  const held = [];
+  const stuck = createServer((_req, res) => { held.push(res); });
+  const stuckPort = await listenLocal(stuck);
+  const dir = mkdtempSync(join(tmpdir(), 'of-host-ext-timeout-'));
+  writeFileSync(join(dir, 'index.html'), `<!doctype html><script src="http://127.0.0.1:${stuckPort}/slow.js?token=secret"></script><script>window.film={duration:1,width:320,height:180,frame(){}}</script>`);
+  const site = await serve(dir);
+  const browser = await launch();
+  try {
+    await assert.rejects(
+      FilmPage.open(browser, site.url, 'index.html', { loadMs: 800 }),
+      (e) => {
+        assert.ok(e instanceof FrameError, 'external hang is reported as FrameError (not retried)');
+        assert.equal(loadFailed(e), false);
+        assert.match(e.message, new RegExp(`no answer from http://127\\.0\\.0\\.1:${stuckPort}/slow\\.js`));
+        assert.ok(!e.message.includes('token=secret'), 'query credentials stripped from error message');
+        return true;
+      },
+    );
+  } finally {
+    for (const res of held) res.destroy();
+    stuck.close();
+    await browser.close();
+    await site.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

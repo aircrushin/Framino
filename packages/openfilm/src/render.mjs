@@ -15,6 +15,7 @@ import { burned } from './burn.mjs';
 import { renderSelection, selectionClips, selectionFrame } from './render-ranges.mjs';
 import { isLoudness, LOUDNESS_RANGE, LOUDNESS_SLACK, loudnessText, toLoudness, TRUE_PEAK } from './loudness.mjs';
 import { chunkStore, chunksOf, settingsOf, signature } from './render-resume.mjs';
+import { ranOutOfMemory } from './render-retry.mjs';
 
 const BT709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
 const TAG_709 = ['-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0'];
@@ -62,20 +63,17 @@ function moved(from, to) {
 /** The encoder a format's picture options name. @param {string[] | undefined} video */
 const encoderOf = (video = []) => video[video.indexOf('-c:v') + 1] ?? 'ffmpeg';
 
-/** What an encoder out of memory says: x264's failed malloc, ffmpeg's ENOMEM, or Windows ending it (STATUS_NO_MEMORY). */
-const OUT_OF_MEMORY = /malloc of size \d+ failed|cannot allocate memory|out of memory|exit 3221225495\b/i;
-
 /**
  * An encode's error, said plainly when the encoder ran out of memory: each browser feeds an encoder of its own, so
  * fewer browsers is what helps. Any other error as it is.
  * @param {unknown} e @param {number} workers
  */
 export function outOfMemory(e, workers) {
-  if (!(e instanceof Error) || !OUT_OF_MEMORY.test(e.message)) return e;
+  if (!(e instanceof Error) || !ranOutOfMemory(e.message)) return e;
   const said = workers > 1
     ? `ffmpeg ran out of memory with ${workers} browsers rendering at once: try fewer, for example --workers ${Math.floor(workers / 2)}`
     : 'ffmpeg ran out of memory: close other apps and try again';
-  return new Error(`${said}\n${e.message}`, { cause: e });
+  return Object.assign(new Error(`${said}\n${e.message}`, { cause: e }), { code: 'ENCODER_OOM' });
 }
 
 export async function render(args, opts = {}) {
@@ -179,7 +177,9 @@ export async function render(args, opts = {}) {
   let format = chip ? { ...own, ...chip.format } : own;
   let encoder = chip?.encoder ?? encoderOf(own.video);
   let onChip = !!chip;
-  const workers = Math.max(1, Math.min(pool ? lent.length : Number(opts.workers ?? defaultWorkers(machine(), total)), total));
+  const requestedWorkers = pool ? lent.length : Number(opts.workers ?? defaultWorkers(machine(), total));
+  const workers = Math.max(1, Math.min(requestedWorkers, opts.startWith ?? Infinity, total));
+  opts.onBrowsers?.(workers);
   /** @type {string[]} videos whose copy could not be made: drawn as they are, said as it happens and in the result */
   const uncopied = [];
   /* the videos get copies this browser plays: those it does not decode here (ProRes; HEVC without a chip for it), and
@@ -207,7 +207,12 @@ export async function render(args, opts = {}) {
   /* the film in chunks, kept when the render stops: the next render of `out` (or of `resumeAs`, a host writing a
      partial file first) with the same settings, from files as they were, draws only the chunks not there
      (render-resume.mjs). A pool's process draws several renders at once, each into a folder of its own */
-  const store = chunkStore(outDir(dir, 'render'), opts.resumeAs ?? out, extname(out));
+  const store = chunkStore(outDir(dir, 'render'), opts.resumeAs ?? out, extname(out), {
+    partsOf: opts.partsOf, partsIn: opts.partsIn,
+  });
+  const discard = () => store.discard();
+  if (opts.signal?.aborted) discard();
+  else opts.signal?.addEventListener('abort', discard, { once: true });
   const work = store.folder;
   const chunks = chunksOf(f0, f1, fps);
   const settingsFor = (/** @type {typeof format} */ f) => settingsOf({ entry, root, frames: [f0, f1], fps: ffmpegRate(rate), size, scale, samples, shutter, alpha,
@@ -279,10 +284,12 @@ export async function render(args, opts = {}) {
      * @param {typeof format} f @param {boolean} opaque
      */
     const encodeAll = async (f, opaque) => {
-      await store.start(settingsFor(f));
+      await store.start(settingsFor(f), workers);
       const left = chunks.filter((c) => !store.done(c));
       reused = chunks.length - left.length;
       done = total - left.reduce((n, c) => n + c.b - c.a, 0);
+      let kept = done;
+      opts.onKept?.(kept, store.folder);
       drawn = 0;
       told = Math.floor((done / total) * 10);
       if (reused && !opts.onProgress && !process.stderr.isTTY) process.stderr.write(`  ${done} of ${total} frames were drawn by a render that stopped: drawing the rest\n`);
@@ -294,7 +301,7 @@ export async function render(args, opts = {}) {
         for (let c = left.shift(); c && !stop.signal.aborted; c = left.shift()) {
           await encode({ film, a: c.a, b: c.b, file: store.drawing(c) }, { fps, rate, samples, shutter, alpha, duration: end, first: f0, format: f, onFrame: progress, still: alpha || opts.fine ? 'png' : 'jpeg', opaque, signal: stop.signal,
             sourceFrame: selection ? (frame) => selectionFrame(selection.spans, frame) : (frame) => frame });
-          store.finished(c, used);
+          if (await store.finished(c, used)) opts.onKept?.(kept += c.b - c.a, store.folder);
         }
       });
       try {
@@ -363,7 +370,9 @@ export async function render(args, opts = {}) {
     for (const off of unwatch) off();
     /* a render that ended takes its chunks away, and so does one cancelled on purpose (a 4K export's chunks are tens of
        GB, out of sight); one that stopped on its own (an error, a crash, the app quit) keeps those it finished for the next */
-    store.close(!failed || !!opts.signal?.aborted);
+    opts.signal?.removeEventListener('abort', discard);
+    const lost = store.close(!failed || !!opts.signal?.aborted);
+    if (lost) process.stderr.write(`openfilm: some of what this render finished could not be kept for the next one: ${lost}\n`);
     await Promise.allSettled(browsers.map((b) => b.close()));
     if (pool) await Promise.allSettled(tabs.map((p) => p.close()));
     await probe.close();

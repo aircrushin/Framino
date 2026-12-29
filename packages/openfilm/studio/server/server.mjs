@@ -21,7 +21,7 @@ import { pipeline } from 'node:stream';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { EditError, editProjectFilm, pageClipLook, readProjectFilm, settleProjectFilm } from './film.mjs';
+import { EditError, editProjectFilm, lastGoodInfo, pageClipLook, readProjectFilm, restoreLastGoodFilm, settleProjectFilm } from './film.mjs';
 import { compoundOuter, readPartFilm, writePartFilm } from './parts.mjs';
 import { PARTS, compoundFolder, srcInto } from './compound.mjs';
 import { studioMotionKit } from './motion-kit.mjs';
@@ -742,7 +742,7 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
         /* `filmMissing`: read as an empty film, and said to be missing (see watch.mjs `film-missing`) */
         /* `outer`: a compound clip's film is in this project, which its editor goes back to (parts.mjs) */
         const outer = await outerProject(project.path);
-        return json(res, 200, { project, folder: pages.folderUrl(project), ...film, ...(projectMissing(project.path) === 'film' ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) });
+        return json(res, 200, { project, folder: pages.folderUrl(project), ...film, ...(!film.doc ? { lastGood: await lastGoodInfo(project.path) } : {}), ...(projectMissing(project.path) === 'film' ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) });
       }
       if (req.method === 'PATCH') {
         const { name } = /** @type {{ name?: string }} */ (await readJson(req));
@@ -884,6 +884,17 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
     /* the chat's next message: the note for its agent (`agent`: app:<conversation>), as `GET /api/kept` gives one */
     if (rest === 'kept' && req.method === 'GET') {
       return json(res, 200, personEdits.noteFor(project.path, (url.searchParams.get('agent') || 'app:unknown').slice(0, 200)) ?? { line: null });
+    }
+    /* put back the last version of this film.html that read whole (film.mjs restoreLastGoodFilm), when the file broke */
+    if (rest === 'film/restore-last-good' && req.method === 'POST') {
+      try {
+        const done = await restoreLastGoodFilm(project.path);
+        if (!done) throw new HttpError(404, 'No earlier readable version of this film.html is saved yet.');
+        return json(res, 200, { ...done, lastGood: await lastGoodInfo(project.path) });
+      } catch (e) {
+        if (!(e instanceof EditError)) throw e;
+        throw new HttpError(e.kind === 'conflict' ? 409 : 422, e.message);
+      }
     }
     if (rest === 'edit' && req.method === 'POST') {
       const { base = null, ops, undo } = /** @type {{ base?: string | null, ops?: import('./film.mjs').Op[], undo?: boolean }} */ (await readJson(req));

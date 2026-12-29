@@ -205,12 +205,10 @@ if (RAW[0] === 'get') {
        while nothing else wants it */
     render: () => {
       try { setPriority(10); } catch { /* not allowed here: as it is */ }
-      /* a film whose video this browser never showed is drawn once more, in browsers that show video another way */
-      return import('../src/render.mjs').then((m) => m.render(args, opts).catch(async (e) => {
-        if (!(e instanceof (await import('../src/host.mjs')).VideoNotShown)) throw e;
-        console.error(`openfilm: ${e.message}: drawn again`);
-        return m.render(args, opts);
-      }));
+      return Promise.all([import('../src/render.mjs'), import('../src/render-retry.mjs')]).then(([{ render }, { keepRendering }]) =>
+        keepRendering((start, onKept, onBrowsers) => render(args, { ...opts, ...start, onKept, onBrowsers }), {
+          onRetry: ({ error }) => { console.error(`openfilm: ${error.message.split('\n')[0]}: drawn again`); },
+        }));
     },
     canvas: () => import('../studio/client.mjs').then((m) => m.canvasCommand(args, (line) => console.error(line))),
     update: () => import('../studio/client.mjs').then((m) => m.updateOpenfilm((line) => console.error(line))),
