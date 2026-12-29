@@ -70,7 +70,9 @@
   --status-danger-bg: #F4E4E2;
   --status-danger-fg: #872D2D;
 
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "IBM Plex Sans", "PingFang SC", "Hiragino Sans", "Noto Sans SC", "Noto Sans JP", "Microsoft YaHei", "Yu Gothic UI", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans-zh: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans-ja: "IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Meiryo", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -99,6 +101,43 @@ body {
   line-height: 1.62;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+html:lang(zh-CN) body {
+  font-family: var(--font-sans-zh);
+  line-height: 1.7;
+}
+
+html:lang(ja) body {
+  font-family: var(--font-sans-ja);
+  line-height: 1.74;
+}
+
+html:lang(zh-CN) h1,
+html:lang(zh-CN) h2,
+html:lang(zh-CN) h3,
+html:lang(ja) h1,
+html:lang(ja) h2,
+html:lang(ja) h3 {
+  letter-spacing: -0.012em;
+  line-height: 1.24;
+}
+
+html:lang(zh-CN) .hero-title,
+html:lang(ja) .hero-title {
+  max-width: 14em;
+  letter-spacing: -0.015em;
+  line-height: 1.16;
+}
+
+html:lang(zh-CN) .page-header h1,
+html:lang(ja) .page-header h1 {
+  max-width: 24em;
+}
+
+html:lang(zh-CN) .section-head h2,
+html:lang(ja) .section-head h2 {
+  max-width: 26em;
 }
 
 ::selection {
@@ -251,6 +290,7 @@ code, pre, .mono {
   font-weight: 500;
   color: var(--ink-secondary);
   border-radius: var(--radius-sm);
+  white-space: nowrap;
   transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
@@ -267,7 +307,66 @@ code, pre, .mono {
 .nav-actions {
   display: flex;
   align-items: center;
+  gap: 10px;
+}
+
+/* Language switcher (desktop & mobile) */
+.lang-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--cream-subtle);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-sm);
+}
+
+.lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 3px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.lang-btn:hover {
+  color: var(--ink);
+  background: var(--mint-soft);
+}
+
+.lang-btn.is-active,
+.lang-btn[aria-current="true"] {
+  background: var(--forest);
+  color: var(--cream);
+}
+
+.mobile-lang-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  padding: 4px 0 12px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.mobile-lang-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.lang-switcher-mobile .lang-btn {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 13px;
 }
 
 .nav-toggle {
@@ -297,7 +396,7 @@ code, pre, .mono {
   gap: 4px;
 }
 
-.mobile-drawer-links a {
+.mobile-drawer-links > a {
   padding: 10px 0;
   font-size: 16px;
   font-weight: 500;
@@ -1396,6 +1495,33 @@ code, pre, .mono {
   color: var(--status-danger-fg);
 }
 
+/* FAQ grid */
+.faq-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--hairline);
+  border: 1px solid var(--hairline);
+}
+
+.faq-item {
+  background: var(--cream);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.faq-item h3 {
+  font-size: 16.5px;
+  line-height: 1.35;
+}
+
+.faq-item p {
+  font-size: 14.5px;
+  color: var(--ink-secondary);
+}
+
 /* Footer */
 .site-footer {
   padding: 48px 0 56px;
@@ -1478,7 +1604,8 @@ code, pre, .mono {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .pending-grid {
+  .pending-grid,
+  .faq-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1494,7 +1621,7 @@ code, pre, .mono {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .nav-links,
   .nav-actions {
     display: none;
@@ -1507,13 +1634,26 @@ code, pre, .mono {
   .mobile-drawer.is-open {
     display: block;
   }
+}
 
+@media (max-width: 760px) {
   .chapter-rail {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .category-ledger {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .btn {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+    padding: 8px 14px;
+  }
+
+  .btn-sm {
+    padding: 6px 12px;
   }
 }
 

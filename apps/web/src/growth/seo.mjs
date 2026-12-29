@@ -1,9 +1,20 @@
 // @ts-check
 import { getAllCatalogEntries } from '../catalog/skills-catalog.mjs';
 import { getShowcaseEntries } from '../catalog/showcase.mjs';
+import { DEFAULT_LOCALE, getMessages, LOCALE_META, SUPPORTED_LOCALES } from '../i18n/index.mjs';
 
 /**
+ * @typedef {import('../i18n/index.mjs').Locale} Locale
+ *
+ * @typedef {object} SeoAlternate
+ * @property {string} hreflang
+ * @property {string} href
+ *
  * @typedef {object} SeoMeta
+ * @property {Locale} locale
+ * @property {string} ogLocale
+ * @property {string[]} ogAlternateLocales
+ * @property {SeoAlternate[]} alternates
  * @property {string} title
  * @property {string} description
  * @property {string} path
@@ -25,17 +36,36 @@ export function escapeXml(value) {
 }
 
 /**
- * Build route SEO metadata and Schema.org structured data.
- * @param {{ publicUrl: string, path: string, title: string, description: string, ogType?: string, ogImageSlug?: string, robots?: string, jsonLd?: Array<Record<string, any>> }} opts
+ * Build route SEO metadata, hreflang alternates, and Schema.org structured data.
+ * @param {{ publicUrl: string, path: string, title: string, description: string, locale?: Locale, ogType?: string, ogImageSlug?: string, robots?: string, jsonLd?: Array<Record<string, any>> }} opts
  * @returns {SeoMeta}
  */
 export function buildSeoMeta(opts) {
+  const locale = opts.locale ?? DEFAULT_LOCALE;
   const base = opts.publicUrl.replace(/\/+$/, '');
   const cleanPath = opts.path === '/' ? '/' : `/${opts.path.replace(/^\/+|\/+$/g, '')}`;
-  const canonicalUrl = `${base}${cleanPath === '/' ? '' : cleanPath}`;
+  const defaultHref = `${base}${cleanPath === '/' ? '' : cleanPath}`;
+  const queryPath = cleanPath === '/' ? '/' : cleanPath;
+  const canonicalUrl = locale === DEFAULT_LOCALE ? defaultHref : `${base}${queryPath}?lang=${encodeURIComponent(locale)}`;
   const ogImageSlug = opts.ogImageSlug ?? 'home';
   const ogImage = `${base}/og/${encodeURIComponent(ogImageSlug)}.svg`;
+  const ogLocale = LOCALE_META[locale].ogLocale;
+  const ogAlternateLocales = SUPPORTED_LOCALES
+    .filter((loc) => loc !== locale)
+    .map((loc) => LOCALE_META[loc].ogLocale);
+  /** @type {SeoAlternate[]} */
+  const alternates = [
+    ...SUPPORTED_LOCALES.map((loc) => ({
+      hreflang: loc,
+      href: `${base}${queryPath}?lang=${encodeURIComponent(loc)}`,
+    })),
+    { hreflang: 'x-default', href: defaultHref },
+  ];
   return {
+    locale,
+    ogLocale,
+    ogAlternateLocales,
+    alternates,
     title: opts.title,
     description: opts.description,
     path: cleanPath,
@@ -47,18 +77,20 @@ export function buildSeoMeta(opts) {
   };
 }
 
-/** @param {string} publicUrl */
-export function buildSoftwareJsonLd(publicUrl) {
+/** @param {string} publicUrl @param {Locale} [locale] */
+export function buildSoftwareJsonLd(publicUrl, locale = DEFAULT_LOCALE) {
   const base = publicUrl.replace(/\/+$/, '');
+  const m = getMessages(locale);
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
     name: 'Framino',
-    headline: 'From idea to film. Without the friction.',
+    inLanguage: locale,
+    headline: m.home.jsonLdHeadline,
     applicationCategory: 'MultimediaApplication',
     operatingSystem: 'macOS, Linux, Windows',
     url: base,
-    description: 'Framino is the Agent-Native Video Creation Toolkit. Use Codex or Claude Code to build editable 1080p launch videos locally with deterministic motion components and Framino Studio.',
+    description: m.home.jsonLdDescription,
     offers: [
       {
         '@type': 'Offer',

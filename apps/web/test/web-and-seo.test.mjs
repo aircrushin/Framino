@@ -119,9 +119,16 @@ test('all public SSR pages render valid HTML, responsive viewport, SEO tags, and
       assert.match(res.headers.get('content-type') ?? '', /text\/html/);
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(res.headers.get('x-frame-options'), 'DENY');
+      assert.match(res.headers.get('vary') ?? '', /Accept-Language/i);
+      assert.match(res.headers.get('vary') ?? '', /Cookie/i);
       const html = await res.text();
+      assert.match(html, /<html lang="en">/);
       assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
       assert.match(html, /<link rel="canonical" href="https:\/\/framino\.dev/);
+      assert.match(html, /<link rel="alternate" hreflang="zh-CN" href="https:\/\/framino\.dev/);
+      assert.match(html, /<link rel="alternate" hreflang="ja" href="https:\/\/framino\.dev/);
+      assert.match(html, /<link rel="alternate" hreflang="x-default" href="https:\/\/framino\.dev/);
+      assert.match(html, /property="og:locale" content="en_US"/);
       assert.match(html, /property="og:title"/);
       assert.match(html, /property="og:image" content="https:\/\/framino\.dev\/og\//);
       assert.match(html, /name="twitter:card" content="summary_large_image"/);

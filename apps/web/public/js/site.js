@@ -3,6 +3,60 @@
 
   const SESSION_KEY = 'framino_anon_session_v1';
   const UTM_STORAGE_NAME = 'framino_utm_v1';
+  const LANG_COOKIE_NAME = 'framino_lang';
+
+  const DEFAULT_I18N = {
+    copied: 'Copied',
+    copyFailed: 'Copy failed',
+    play: 'Play',
+    pause: 'Pause',
+    shownCount: '{visible} of {total} components shown',
+    checkoutNeedEmail: 'Enter the email address that should hold your Launch Kit license.',
+    checkoutCreating: 'Creating idempotent checkout session...',
+    checkoutUnavailable: 'Checkout is currently unavailable.',
+    checkoutNetworkError: 'Network error while creating checkout session. Please retry.',
+    simSending: 'Sending {action} webhook simulation...',
+    simRejected: 'Webhook rejected.',
+    simPaidSuccess: 'Signed webhook verified (order {orderId}, license {licenseId}). Redirecting to /account...',
+    simProcessed: 'Webhook processed: order status is now "{orderStatus}", entitlement status is "{entitlementStatus}".',
+    simNetworkError: 'Failed to reach local webhook test endpoint.',
+    authCreating: 'Creating verification code...',
+    authStartFailed: 'Could not start verification.',
+    authTestCode: 'Test mode verification code for {email}: {code} (expires in {seconds}s).',
+    authCodeIssued: 'Verification code issued for {email}. Enter the 6-digit code below.',
+    authRequestNetworkError: 'Network error requesting verification code.',
+    authVerifying: 'Verifying code...',
+    authInvalidCode: 'Invalid or expired code.',
+    authVerifyNetworkError: 'Network error verifying code.',
+    logoutFailed: 'Sign-out did not reach the server. Retry to end this session.',
+    downloadIssuing: 'Issuing short-lived signed download link for {sku} v{version}...',
+    downloadUnavailable: 'Private package is currently unavailable.',
+    downloadReady: 'Signed download link ready (expires at {expiresAt}). Starting download...',
+    downloadNetworkError: 'Failed to request signed download grant.',
+  };
+
+  const I18N = (() => {
+    try {
+      const el = document.getElementById('framino-i18n');
+      if (!el || !el.textContent) return DEFAULT_I18N;
+      const parsed = JSON.parse(el.textContent);
+      if (parsed && typeof parsed === 'object') return { ...DEFAULT_I18N, ...parsed };
+    } catch {
+      // Fall back to default English strings.
+    }
+    return DEFAULT_I18N;
+  })();
+
+  function fmt(template, params) {
+    return String(template || '').replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
+      params && Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`
+    );
+  }
+
+  function persistLangCookie(lang) {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${LANG_COOKIE_NAME}=${encodeURIComponent(lang)}; Path=/; SameSite=Lax; Max-Age=31536000${secure}`;
+  }
 
   function getSessionId() {
     try {
@@ -77,6 +131,20 @@
     trackEvent('pricing_view', 'launch-kit');
   }
 
+  // Progressive enhancement for language switcher (preserves live query params & hash + writes cookie)
+  document.addEventListener('click', (e) => {
+    const link = e.target instanceof Element ? e.target.closest('[data-lang-option]') : null;
+    if (!link) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const lang = link.getAttribute('data-lang-option');
+    if (!lang) return;
+    e.preventDefault();
+    persistLangCookie(lang);
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('lang', lang);
+    window.location.assign(nextUrl.toString());
+  });
+
   // Mobile navigation drawer
   const navToggle = document.querySelector('[data-nav-toggle]');
   const mobileDrawer = document.querySelector('[data-mobile-drawer]');
@@ -113,7 +181,7 @@
     }
     const original = btn.getAttribute('data-copy-label') || btn.textContent || 'Copy';
     btn.setAttribute('data-copy-label', original);
-    btn.textContent = copied ? 'Copied' : 'Copy failed';
+    btn.textContent = copied ? I18N.copied : I18N.copyFailed;
     if (copied && trackName) trackEvent(trackName, trackLabel);
     window.setTimeout(() => {
       btn.textContent = original;
@@ -272,7 +340,7 @@
     if (playBtn) {
       playBtn.addEventListener('click', () => {
         playing = !playing;
-        playBtn.textContent = playing ? 'Pause' : 'Play';
+        playBtn.textContent = playing ? I18N.pause : I18N.play;
         if (playing) {
           lastTs = 0;
           trackEvent('skill_preview', slug);
@@ -286,7 +354,7 @@
     if (range) {
       range.addEventListener('input', () => {
         playing = false;
-        if (playBtn) playBtn.textContent = 'Play';
+        if (playBtn) playBtn.textContent = I18N.play;
         applyFrame(Number(range.value));
       });
     }
@@ -349,7 +417,7 @@
         row.hidden = !show;
         if (show) visible++;
       }
-      if (countEl) countEl.textContent = `${visible} of ${rows.length} components shown`;
+      if (countEl) countEl.textContent = fmt(I18N.shownCount, { visible, total: rows.length });
 
       const nextUrl = new URL(window.location.href);
       if (activeCategory !== 'all') nextUrl.searchParams.set('category', activeCategory);
@@ -397,13 +465,13 @@
       if (!email) {
         statusBox.hidden = false;
         statusBox.className = 'notice-box is-danger';
-        statusBox.textContent = 'Enter the email address that should hold your Launch Kit license.';
+        statusBox.textContent = I18N.checkoutNeedEmail;
         return;
       }
       submitBtn.disabled = true;
       statusBox.hidden = false;
       statusBox.className = 'notice-box';
-      statusBox.textContent = 'Creating idempotent checkout session...';
+      statusBox.textContent = I18N.checkoutCreating;
       trackEvent('checkout_start', 'launch-kit');
       try {
         const res = await fetch('/api/checkout/sessions', {
@@ -418,16 +486,15 @@
         const data = await res.json();
         if (!res.ok) {
           statusBox.className = 'notice-box is-warn';
-          statusBox.textContent = data.error || 'Checkout is currently unavailable.';
+          statusBox.textContent = data.error || I18N.checkoutUnavailable;
           submitBtn.disabled = false;
-          // Generate fresh idempotency key if user retries after changing email
           idemKey = 'idem_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
           return;
         }
         window.location.assign(data.checkoutUrl);
       } catch {
         statusBox.className = 'notice-box is-danger';
-        statusBox.textContent = 'Network error while creating checkout session. Please retry.';
+        statusBox.textContent = I18N.checkoutNetworkError;
         submitBtn.disabled = false;
       }
     });
@@ -445,7 +512,7 @@
         if (outBox) {
           outBox.hidden = false;
           outBox.className = 'notice-box';
-          outBox.textContent = `Sending ${action} webhook simulation...`;
+          outBox.textContent = fmt(I18N.simSending, { action });
         }
         try {
           const res = await fetch('/api/checkout/test/simulate', {
@@ -457,14 +524,17 @@
           if (!res.ok) {
             if (outBox) {
               outBox.className = 'notice-box is-danger';
-              outBox.textContent = `HTTP ${res.status}: ${data.error || 'Webhook rejected.'}`;
+              outBox.textContent = `HTTP ${res.status}: ${data.error || I18N.simRejected}`;
             }
             return;
           }
           if (action === 'paid') {
             if (outBox) {
               outBox.className = 'notice-box is-mint';
-              outBox.textContent = `Signed webhook verified (order ${data.order?.id}, license ${data.entitlement?.licenseId}). Redirecting to /account...`;
+              outBox.textContent = fmt(I18N.simPaidSuccess, {
+                orderId: data.order?.id || '',
+                licenseId: data.entitlement?.licenseId || '',
+              });
             }
             window.setTimeout(() => {
               window.location.assign(`/account?checkout=success&order=${encodeURIComponent(orderId)}&email=${encodeURIComponent(data.order?.buyerEmail || '')}`);
@@ -472,13 +542,16 @@
           } else {
             if (outBox) {
               outBox.className = 'notice-box is-warn';
-              outBox.textContent = `Webhook processed: order status is now "${data.order?.status}", entitlement status is "${data.entitlement?.status || 'none'}".`;
+              outBox.textContent = fmt(I18N.simProcessed, {
+                orderStatus: data.order?.status || '',
+                entitlementStatus: data.entitlement?.status || 'none',
+              });
             }
           }
         } catch {
           if (outBox) {
             outBox.className = 'notice-box is-danger';
-            outBox.textContent = 'Failed to reach local webhook test endpoint.';
+            outBox.textContent = I18N.simNetworkError;
           }
         }
       });
@@ -502,7 +575,7 @@
         const email = emailField ? emailField.value.trim() : '';
         authStatus.hidden = false;
         authStatus.className = 'notice-box';
-        authStatus.textContent = 'Creating verification code...';
+        authStatus.textContent = I18N.authCreating;
         try {
           const res = await fetch('/api/auth/request-code', {
             method: 'POST',
@@ -512,22 +585,26 @@
           const data = await res.json();
           if (!res.ok) {
             authStatus.className = 'notice-box is-danger';
-            authStatus.textContent = data.error || 'Could not start verification.';
+            authStatus.textContent = data.error || I18N.authStartFailed;
             return;
           }
           if (challengeInput) challengeInput.value = data.challengeId;
           verifyForm.hidden = false;
           authStatus.className = 'notice-box is-mint';
           if (data.devPreviewCode) {
-            authStatus.textContent = `Test mode verification code for ${data.email}: ${data.devPreviewCode} (expires in ${data.expiresInSeconds}s).`;
+            authStatus.textContent = fmt(I18N.authTestCode, {
+              email: data.email,
+              code: data.devPreviewCode,
+              seconds: data.expiresInSeconds,
+            });
             const codeField = verifyForm.querySelector('input[name="code"]');
             if (codeField) codeField.value = data.devPreviewCode;
           } else {
-            authStatus.textContent = `Verification code issued for ${data.email}. Enter the 6-digit code below.`;
+            authStatus.textContent = fmt(I18N.authCodeIssued, { email: data.email });
           }
         } catch {
           authStatus.className = 'notice-box is-danger';
-          authStatus.textContent = 'Network error requesting verification code.';
+          authStatus.textContent = I18N.authRequestNetworkError;
         }
       });
 
@@ -538,7 +615,7 @@
         const code = codeField ? codeField.value.trim() : '';
         authStatus.hidden = false;
         authStatus.className = 'notice-box';
-        authStatus.textContent = 'Verifying code...';
+        authStatus.textContent = I18N.authVerifying;
         try {
           const res = await fetch('/api/auth/verify-code', {
             method: 'POST',
@@ -548,13 +625,13 @@
           const data = await res.json();
           if (!res.ok) {
             authStatus.className = 'notice-box is-danger';
-            authStatus.textContent = data.error || 'Invalid or expired code.';
+            authStatus.textContent = data.error || I18N.authInvalidCode;
             return;
           }
           window.location.reload();
         } catch {
           authStatus.className = 'notice-box is-danger';
-          authStatus.textContent = 'Network error verifying code.';
+          authStatus.textContent = I18N.authVerifyNetworkError;
         }
       });
     }
@@ -570,7 +647,7 @@
           if (status) {
             status.hidden = false;
             status.className = 'notice-box is-danger';
-            status.textContent = 'Sign-out did not reach the server. Retry to end this session.';
+            status.textContent = I18N.logoutFailed;
           }
         }
       });
@@ -583,7 +660,7 @@
         if (downloadStatus) {
           downloadStatus.hidden = false;
           downloadStatus.className = 'notice-box';
-          downloadStatus.textContent = `Issuing short-lived signed download link for ${sku} v${version}...`;
+          downloadStatus.textContent = fmt(I18N.downloadIssuing, { sku, version });
         }
         try {
           const res = await fetch('/api/distribution/grants', {
@@ -595,20 +672,20 @@
           if (!res.ok) {
             if (downloadStatus) {
               downloadStatus.className = 'notice-box is-warn';
-              downloadStatus.textContent = data.error || 'Private package is currently unavailable.';
+              downloadStatus.textContent = data.error || I18N.downloadUnavailable;
             }
             return;
           }
           trackEvent('account_download', `${sku}@${version}`);
           if (downloadStatus) {
             downloadStatus.className = 'notice-box is-mint';
-            downloadStatus.textContent = `Signed download link ready (expires at ${data.expiresAt}). Starting download...`;
+            downloadStatus.textContent = fmt(I18N.downloadReady, { expiresAt: data.expiresAt });
           }
           window.location.assign(data.downloadUrl);
         } catch {
           if (downloadStatus) {
             downloadStatus.className = 'notice-box is-danger';
-            downloadStatus.textContent = 'Failed to request signed download grant.';
+            downloadStatus.textContent = I18N.downloadNetworkError;
           }
         }
       });

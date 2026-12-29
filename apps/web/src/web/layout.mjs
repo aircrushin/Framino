@@ -1,12 +1,22 @@
 // @ts-check
 /**
- * Shared HTML layout shell, strict HTML escaping, SEO/OpenGraph/JSON-LD injection,
- * and consistent Framino navigation & footer across all routes.
+ * Shared HTML layout shell, strict HTML escaping, SEO/OpenGraph/hreflang/JSON-LD injection,
+ * language switcher (desktop + mobile), and consistent Framino navigation & footer across all routes.
  */
+
+import {
+  buildLocaleUrl,
+  DEFAULT_LOCALE,
+  fmt,
+  getMessages,
+  LOCALE_META,
+  SUPPORTED_LOCALES,
+} from '../i18n/index.mjs';
 
 /**
  * @typedef {import('../config.mjs').WebConfig} WebConfig
  * @typedef {import('../growth/seo.mjs').SeoMeta} SeoMeta
+ * @typedef {import('../i18n/index.mjs').Locale} Locale
  */
 
 /** @param {unknown} value */
@@ -27,55 +37,106 @@ export function safeJsonLd(data) {
     .replace(/&/g, '\\u0026');
 }
 
-const NAV_ITEMS = Object.freeze([
-  { href: '/skills', label: 'Skills' },
-  { href: '/showcase', label: 'Showcase' },
-  { href: '/pricing', label: 'Pricing' },
-  { href: '/docs', label: 'Docs' },
-]);
+/**
+ * Render the EN / 中文 / 日本語 language switcher.
+ * Works natively without JS via `?lang=` links preserving path & query params,
+ * and is progressively enhanced by site.js to persist the `framino_lang` cookie.
+ * @param {{ currentPath: string, searchParams?: URLSearchParams | null, locale: Locale, variant: 'desktop' | 'mobile', ariaLabel: string }} opts
+ */
+function renderLanguageSwitcher({ currentPath, searchParams, locale, variant, ariaLabel }) {
+  const links = SUPPORTED_LOCALES.map((target) => {
+    const meta = LOCALE_META[target];
+    const active = target === locale;
+    const href = buildLocaleUrl(currentPath, searchParams, target);
+    return `<a class="lang-btn${active ? ' is-active' : ''}" href="${esc(href)}" lang="${esc(target)}" hreflang="${esc(target)}" data-lang-option="${esc(target)}" title="${esc(meta.label)}"${active ? ' aria-current="true"' : ''}>${esc(meta.short)}</a>`;
+  }).join('');
+  return `<div class="lang-switcher lang-switcher-${variant}" role="group" aria-label="${esc(ariaLabel)}" data-lang-switcher="${variant}">${links}</div>`;
+}
 
 /**
- * @param {{ config: WebConfig, seo: SeoMeta, currentPath: string, bodyHtml: string, signedInEmail?: string | null }} params
+ * @param {{ config: WebConfig, seo: SeoMeta, currentPath: string, bodyHtml: string, signedInEmail?: string | null, locale?: Locale, searchParams?: URLSearchParams | null }} params
  */
-export function renderLayout({ config, seo, currentPath, bodyHtml, signedInEmail = null }) {
-  const navHtml = NAV_ITEMS.map((item) => {
+export function renderLayout({
+  config,
+  seo,
+  currentPath,
+  bodyHtml,
+  signedInEmail = null,
+  locale = seo.locale ?? DEFAULT_LOCALE,
+  searchParams = null,
+}) {
+  const m = getMessages(locale);
+  const navItems = [
+    { href: '/skills', label: m.nav.skills },
+    { href: '/showcase', label: m.nav.showcase },
+    { href: '/pricing', label: m.nav.pricing },
+    { href: '/docs', label: m.nav.docs },
+  ];
+
+  const navHtml = navItems.map((item) => {
     const active = currentPath === item.href || (item.href !== '/' && currentPath.startsWith(item.href + '/'));
     return `<a class="nav-link" href="${item.href}"${active ? ' aria-current="page"' : ''}>${esc(item.label)}</a>`;
   }).join('');
 
   const mobileNavHtml = [
-    ...NAV_ITEMS,
-    { href: '/account', label: signedInEmail ? `Account (${signedInEmail})` : 'Account' },
-    { href: '/launch', label: 'Launch kit assets' },
+    ...navItems,
+    {
+      href: '/account',
+      label: signedInEmail ? fmt(m.nav.accountWithEmail, { email: signedInEmail }) : m.nav.account,
+    },
+    { href: '/launch', label: m.nav.launchAssets },
   ]
     .map((item) => `<a href="${item.href}">${esc(item.label)}</a>`)
     .join('');
+
+  const desktopLangSwitcher = renderLanguageSwitcher({
+    currentPath,
+    searchParams,
+    locale,
+    variant: 'desktop',
+    ariaLabel: m.common.languageSwitcherAria,
+  });
+  const mobileLangSwitcher = renderLanguageSwitcher({
+    currentPath,
+    searchParams,
+    locale,
+    variant: 'mobile',
+    ariaLabel: m.common.languageSwitcherAria,
+  });
 
   let modeRibbon = '';
   if (config.paymentMode === 'test') {
     modeRibbon = `
       <div class="mode-ribbon" role="status">
         <div class="container mode-ribbon-inner">
-          <span>Development preview: checkout runs in <strong>test mode (${esc(config.paymentProvider)})</strong>. No real charges are processed until all ten release gates pass.</span>
-          <a href="/pricing">Inspect commerce status</a>
+          <span>${esc(m.ribbon.testModeLead)} <strong>${esc(fmt(m.ribbon.testModeStrong, { provider: config.paymentProvider }))}</strong>${esc(m.ribbon.testModeTail)}</span>
+          <a href="/pricing">${esc(m.ribbon.testModeLink)}</a>
         </div>
       </div>`;
   } else if (config.paymentMode === 'disabled') {
     modeRibbon = `
       <div class="mode-ribbon" role="status">
         <div class="container mode-ribbon-inner">
-          <span>Development preview: Launch Kit checkout is currently disabled pending payment provider verification. Free open-source toolkit is live locally.</span>
-          <a href="/docs">Start free locally</a>
+          <span>${esc(m.ribbon.disabledText)}</span>
+          <a href="/docs">${esc(m.ribbon.disabledLink)}</a>
         </div>
       </div>`;
   }
+
+  const hreflangLinks = seo.alternates
+    .map((alt) => `<link rel="alternate" hreflang="${esc(alt.hreflang)}" href="${esc(alt.href)}">`) 
+    .join('\n  ');
+
+  const ogAltLocales = seo.ogAlternateLocales
+    .map((altLoc) => `<meta property="og:locale:alternate" content="${esc(altLoc)}">`)
+    .join('\n  ');
 
   const jsonLdScripts = seo.jsonLd
     .map((block) => `<script type="application/ld+json">${safeJsonLd(block)}</script>`)
     .join('\n  ');
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${esc(locale)}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -83,8 +144,11 @@ export function renderLayout({ config, seo, currentPath, bodyHtml, signedInEmail
   <meta name="description" content="${esc(seo.description)}">
   <meta name="robots" content="${esc(seo.robots)}">
   <link rel="canonical" href="${esc(seo.canonicalUrl)}">
+  ${hreflangLinks}
   <meta property="og:site_name" content="Framino">
   <meta property="og:type" content="${esc(seo.ogType)}">
+  <meta property="og:locale" content="${esc(seo.ogLocale)}">
+  ${ogAltLocales}
   <meta property="og:title" content="${esc(seo.title)}">
   <meta property="og:description" content="${esc(seo.description)}">
   <meta property="og:url" content="${esc(seo.canonicalUrl)}">
@@ -102,21 +166,22 @@ export function renderLayout({ config, seo, currentPath, bodyHtml, signedInEmail
   ${jsonLdScripts}
 </head>
 <body>
-  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <a class="skip-link" href="#main-content">${esc(m.common.skipToMain)}</a>
   ${modeRibbon}
   <header class="site-header">
     <div class="container nav-bar">
-      <a class="brand-link" href="/" aria-label="Framino home">
+      <a class="brand-link" href="/" aria-label="${esc(m.common.homeAria)}">
         <img src="/brand/logo-light.svg" alt="Framino" width="114" height="26">
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" aria-label="${esc(m.common.primaryNavAria)}">
         ${navHtml}
       </nav>
       <div class="nav-actions">
-        <a class="nav-link" href="/account"${currentPath === '/account' ? ' aria-current="page"' : ''}>${signedInEmail ? 'Account' : 'Sign in'}</a>
-        <a class="btn btn-primary btn-sm" href="/pricing">Launch Kit · $29</a>
+        ${desktopLangSwitcher}
+        <a class="nav-link" href="/account"${currentPath === '/account' ? ' aria-current="page"' : ''}>${esc(signedInEmail ? m.nav.account : m.nav.signIn)}</a>
+        <a class="btn btn-primary btn-sm" href="/pricing">${esc(m.nav.ctaLaunchKit)}</a>
       </div>
-      <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-nav" aria-label="Toggle navigation">
+      <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-nav" aria-label="${esc(m.common.toggleNavAria)}">
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           <line x1="3" y1="6" x2="17" y2="6"/>
           <line x1="3" y1="10" x2="17" y2="10"/>
@@ -126,6 +191,10 @@ export function renderLayout({ config, seo, currentPath, bodyHtml, signedInEmail
     </div>
     <div class="mobile-drawer" id="mobile-nav" data-mobile-drawer>
       <div class="container mobile-drawer-links">
+        <div class="mobile-lang-bar">
+          <span class="mobile-lang-label">${esc(m.common.languageLabel)}</span>
+          ${mobileLangSwitcher}
+        </div>
         ${mobileNavHtml}
       </div>
     </div>
@@ -143,43 +212,44 @@ export function renderLayout({ config, seo, currentPath, bodyHtml, signedInEmail
             <img src="/brand/logo-light.svg" alt="Framino" width="114" height="26">
           </a>
           <p style="margin-top: 14px; font-size: 14.5px; color: var(--ink-secondary); max-width: 34ch;">
-            The Agent-Native Video Creation Toolkit. Build editable 1080p launch videos locally with Codex, Claude Code, and Framino Studio.
+            ${esc(m.footer.tagline)}
           </p>
         </div>
         <div>
-          <div class="footer-heading">Product</div>
+          <div class="footer-heading">${esc(m.footer.productHeading)}</div>
           <ul class="footer-list">
-            <li><a href="/skills">Skills catalog</a></li>
-            <li><a href="/showcase">Video showcase</a></li>
-            <li><a href="/pricing">Pricing and rights</a></li>
-            <li><a href="/account">Buyer account</a></li>
+            <li><a href="/skills">${esc(m.footer.skillsCatalog)}</a></li>
+            <li><a href="/showcase">${esc(m.footer.videoShowcase)}</a></li>
+            <li><a href="/pricing">${esc(m.footer.pricingAndRights)}</a></li>
+            <li><a href="/account">${esc(m.footer.buyerAccount)}</a></li>
           </ul>
         </div>
         <div>
-          <div class="footer-heading">Documentation</div>
+          <div class="footer-heading">${esc(m.footer.docsHeading)}</div>
           <ul class="footer-list">
-            <li><a href="/docs#quickstart">Quickstart</a></li>
-            <li><a href="/docs#codex">Codex setup</a></li>
-            <li><a href="/docs#claude-code">Claude Code setup</a></li>
-            <li><a href="/docs#offline-install">Offline kit install</a></li>
+            <li><a href="/docs#quickstart">${esc(m.footer.quickstart)}</a></li>
+            <li><a href="/docs#codex">${esc(m.footer.codexSetup)}</a></li>
+            <li><a href="/docs#claude-code">${esc(m.footer.claudeCodeSetup)}</a></li>
+            <li><a href="/docs#offline-install">${esc(m.footer.offlineKitInstall)}</a></li>
           </ul>
         </div>
         <div>
-          <div class="footer-heading">Launch &amp; Open Source</div>
+          <div class="footer-heading">${esc(m.footer.launchHeading)}</div>
           <ul class="footer-list">
-            <li><a href="/launch">Launch channel assets</a></li>
-            <li><a href="https://github.com/aircrushin/Framino" target="_blank" rel="noopener noreferrer">GitHub repository</a></li>
-            <li><a href="/sitemap.xml">Sitemap</a></li>
-            <li><a href="/api/commerce/status">Commerce status JSON</a></li>
+            <li><a href="/launch">${esc(m.footer.launchChannelAssets)}</a></li>
+            <li><a href="https://github.com/aircrushin/Framino" target="_blank" rel="noopener noreferrer">${esc(m.footer.githubRepo)}</a></li>
+            <li><a href="/sitemap.xml">${esc(m.footer.sitemap)}</a></li>
+            <li><a href="/api/commerce/status">${esc(m.footer.commerceStatusJson)}</a></li>
           </ul>
         </div>
       </div>
       <div class="footer-bottom">
-        <span>Framino 2.0 · OpenFilm core under MIT license · Purchased Launch Kit versions stay usable offline permanently.</span>
-        <span class="mono">Key fingerprint: ${esc(config.licenseKeyFingerprint)}</span>
+        <span>${esc(m.footer.legalLine)}</span>
+        <span class="mono">${esc(fmt(m.footer.keyFingerprint, { fingerprint: config.licenseKeyFingerprint }))}</span>
       </div>
     </div>
   </footer>
+  <script type="application/json" id="framino-i18n">${safeJsonLd(m.client)}</script>
   <script src="/js/site.js" defer></script>
 </body>
 </html>

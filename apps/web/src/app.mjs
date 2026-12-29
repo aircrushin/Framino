@@ -31,6 +31,7 @@ import { CommerceStore } from './commerce/store.mjs';
 import { FunnelAnalytics } from './growth/analytics.mjs';
 import { buildUtmUrl, LAUNCH_CHANNEL_ASSETS } from './growth/launch-kit-assets.mjs';
 import { buildSeoMeta, renderOgCardSvg, renderRobotsTxt, renderSitemapXml } from './growth/seo.mjs';
+import { buildLocaleCookie, getMessages, resolveRequestLocale } from './i18n/index.mjs';
 import { esc, renderLayout } from './web/layout.mjs';
 import { renderHomePage } from './web/pages/home.mjs';
 import { renderSkillsPage } from './web/pages/skills.mjs';
@@ -78,9 +79,29 @@ function applySecurityHeaders(res, opts = {}) {
   }
 }
 
-/** @param {ServerResponse} res @param {number} status @param {string} html @param {{ noStore?: boolean, csp?: string, allowSameOriginFrame?: boolean }} [opts] */
+/** @param {ServerResponse} res @param {string} cookie */
+function appendSetCookie(res, cookie) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookie);
+    return;
+  }
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  res.setHeader('Set-Cookie', [...list, cookie]);
+}
+
+/** @param {ServerResponse} res @param {number} status @param {string} html @param {{ noStore?: boolean, csp?: string, allowSameOriginFrame?: boolean, varyLocale?: boolean, setCookie?: string | null }} [opts] */
 function sendHtml(res, status, html, opts = {}) {
   applySecurityHeaders(res, { allowSameOriginFrame: opts.allowSameOriginFrame, noStore: opts.noStore });
+  if (opts.varyLocale !== false) {
+    res.setHeader('Vary', 'Accept-Language, Cookie');
+    if (!opts.noStore) {
+      res.setHeader('Cache-Control', 'private, no-cache');
+    }
+  }
+  if (opts.setCookie) {
+    appendSetCookie(res, opts.setCookie);
+  }
   res.setHeader(
     'Content-Security-Policy',
     opts.csp ??
@@ -234,29 +255,31 @@ function tryServeStatic(req, res, pathname) {
   return true;
 }
 
-/** @param {WebConfig} config @param {string} pathname @param {string | null} signedInEmail */
-function renderNotFoundPage(config, pathname, signedInEmail) {
+/** @param {WebConfig} config @param {string} pathname @param {string | null} signedInEmail @param {import('./i18n/index.mjs').Locale} locale @param {URLSearchParams} searchParams */
+function renderNotFoundPage(config, pathname, signedInEmail, locale, searchParams) {
+  const m = getMessages(locale);
   const seo = buildSeoMeta({
     publicUrl: config.publicUrl,
     path: pathname,
-    title: 'Page Not Found | Framino',
-    description: 'The requested Framino page could not be found.',
+    locale,
+    title: m.notFound.seoTitle,
+    description: m.notFound.seoDescription,
     robots: 'noindex,nofollow',
     ogImageSlug: 'home',
   });
   const bodyHtml = `
   <section class="page-header">
     <div class="container">
-      <h1>Page not found</h1>
-      <p>No Framino route matches <code>${esc(pathname)}</code>.</p>
+      <h1>${esc(m.notFound.heading)}</h1>
+      <p>${esc(m.notFound.leadPrefix)} <code>${esc(pathname)}</code>.</p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 20px;">
-        <a class="btn btn-primary" href="/">Back to home</a>
-        <a class="btn btn-secondary" href="/skills">Browse skills</a>
-        <a class="btn btn-secondary" href="/docs">Read docs</a>
+        <a class="btn btn-primary" href="/">${esc(m.notFound.backHome)}</a>
+        <a class="btn btn-secondary" href="/skills">${esc(m.notFound.browseSkills)}</a>
+        <a class="btn btn-secondary" href="/docs">${esc(m.notFound.readDocs)}</a>
       </div>
     </div>
   </section>`;
-  return renderLayout({ config, seo, currentPath: pathname, bodyHtml, signedInEmail });
+  return renderLayout({ config, seo, currentPath: pathname, bodyHtml, signedInEmail, locale, searchParams });
 }
 
 /** @param {string | string[] | undefined} value */
@@ -576,6 +599,7 @@ export function createWebApp(options = {}) {
               const rendered = renderComponentPreview(entry.slug, { aspectRatio: ratio, duration, props });
               sendHtml(res, 200, rendered.html, {
                 allowSameOriginFrame: true,
+                varyLocale: false,
                 csp: "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'",
               });
             } catch (err) {
@@ -941,62 +965,68 @@ export function createWebApp(options = {}) {
 
       const auth = await authenticateRequest(req, store, config);
       const signedInEmail = auth?.email ?? null;
+      const resolvedLocale = resolveRequestLocale(req, url);
+      const locale = resolvedLocale.locale;
+      const langCookie = resolvedLocale.shouldSetCookie
+        ? buildLocaleCookie(locale, { secure: requestConfig.publicUrl.startsWith('https://') })
+        : null;
+      const htmlOpts = { setCookie: langCookie };
 
       if (pathname === '/') {
-        sendHtml(res, 200, renderHomePage({ config: requestConfig, signedInEmail }));
+        sendHtml(res, 200, renderHomePage({ config: requestConfig, signedInEmail, locale, searchParams: url.searchParams }), htmlOpts);
         return;
       }
       if (pathname === '/skills') {
-        sendHtml(res, 200, renderSkillsPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail }));
+        sendHtml(res, 200, renderSkillsPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail, locale }), htmlOpts);
         return;
       }
       if (pathname.startsWith('/skills/')) {
         const slug = safeDecode(pathname.slice('/skills/'.length));
         if (slug == null) {
-          sendHtml(res, 400, renderNotFoundPage(requestConfig, pathname, signedInEmail));
+          sendHtml(res, 400, renderNotFoundPage(requestConfig, pathname, signedInEmail, locale, url.searchParams), htmlOpts);
           return;
         }
-        const html = renderSkillDetailPage({ config: requestConfig, slug, signedInEmail });
+        const html = renderSkillDetailPage({ config: requestConfig, slug, signedInEmail, locale, searchParams: url.searchParams });
         if (!html) {
-          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail));
+          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail, locale, url.searchParams), htmlOpts);
           return;
         }
-        sendHtml(res, 200, html);
+        sendHtml(res, 200, html, htmlOpts);
         return;
       }
       if (pathname === '/showcase') {
-        sendHtml(res, 200, renderShowcasePage({ config: requestConfig, signedInEmail }));
+        sendHtml(res, 200, renderShowcasePage({ config: requestConfig, signedInEmail, locale, searchParams: url.searchParams }), htmlOpts);
         return;
       }
       if (pathname === '/pricing') {
-        sendHtml(res, 200, renderPricingPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail }));
+        sendHtml(res, 200, renderPricingPage({ config: requestConfig, searchParams: url.searchParams, signedInEmail, locale }), htmlOpts);
         return;
       }
       if (pathname === '/docs') {
-        sendHtml(res, 200, renderDocsPage({ config: requestConfig, signedInEmail }));
+        sendHtml(res, 200, renderDocsPage({ config: requestConfig, signedInEmail, locale, searchParams: url.searchParams }), htmlOpts);
         return;
       }
       if (pathname === '/account') {
-        const accountHtml = await renderAccountPage({ config: requestConfig, store, artifactStorage, searchParams: url.searchParams, signedInEmail });
-        sendHtml(res, 200, accountHtml, { noStore: true });
+        const accountHtml = await renderAccountPage({ config: requestConfig, store, artifactStorage, searchParams: url.searchParams, signedInEmail, locale });
+        sendHtml(res, 200, accountHtml, { ...htmlOpts, noStore: true });
         return;
       }
       if (pathname === '/launch') {
-        sendHtml(res, 200, renderLaunchHubPage({ config: requestConfig, analytics, signedInEmail }));
+        sendHtml(res, 200, renderLaunchHubPage({ config: requestConfig, analytics, signedInEmail, locale, searchParams: url.searchParams }), htmlOpts);
         return;
       }
       if (pathname === '/checkout/test') {
         if (config.paymentMode !== 'test' || config.paymentProvider !== 'sandbox') {
-          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail), { noStore: true });
+          sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail, locale, url.searchParams), { ...htmlOpts, noStore: true });
           return;
         }
         const sessionId = url.searchParams.get('session_id') ?? '';
-        const testCheckoutHtml = await renderTestCheckoutPage({ config: requestConfig, store, sessionId, signedInEmail });
-        sendHtml(res, 200, testCheckoutHtml, { noStore: true });
+        const testCheckoutHtml = await renderTestCheckoutPage({ config: requestConfig, store, sessionId, signedInEmail, locale, searchParams: url.searchParams });
+        sendHtml(res, 200, testCheckoutHtml, { ...htmlOpts, noStore: true });
         return;
       }
 
-      sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail));
+      sendHtml(res, 404, renderNotFoundPage(requestConfig, pathname, signedInEmail, locale, url.searchParams), htmlOpts);
     } catch (err) {
       if (err instanceof PaymentError || err instanceof DistributionError || err instanceof ArtifactStorageError || err instanceof EmailDeliveryError) {
         sendJson(res, err.statusCode, { error: err.message, code: err.code });

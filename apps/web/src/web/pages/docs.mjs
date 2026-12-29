@@ -1,26 +1,31 @@
 // @ts-check
 import { buildBreadcrumbJsonLd, buildSeoMeta } from '../../growth/seo.mjs';
+import { DEFAULT_LOCALE, fmt, getMessages } from '../../i18n/index.mjs';
 import { esc, renderLayout } from '../layout.mjs';
 
 /**
  * @typedef {import('../../config.mjs').WebConfig} WebConfig
+ * @typedef {import('../../i18n/index.mjs').Locale} Locale
  */
 
-/** @param {string} title @param {string} code @param {string} [trackLabel] */
-function codeBlock(title, code, trackLabel = '') {
+/** @param {string} title @param {string} code @param {string} copyLabel @param {string} [trackLabel] */
+function codeBlock(title, code, copyLabel, trackLabel = '') {
   const trackAttrs = trackLabel ? ` data-track="free_install_copy" data-track-label="${esc(trackLabel)}"` : '';
   return `
   <div class="code-panel">
     <div class="code-panel-head">
       <span>${esc(title)}</span>
-      <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(code)}"${trackAttrs}>Copy</button>
+      <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(code)}"${trackAttrs}>${esc(copyLabel)}</button>
     </div>
     <pre><code>${esc(code)}</code></pre>
   </div>`;
 }
 
-/** @param {{ config: WebConfig, signedInEmail?: string | null }} params */
-export function renderDocsPage({ config, signedInEmail = null }) {
+/** @param {{ config: WebConfig, signedInEmail?: string | null, locale?: Locale, searchParams?: URLSearchParams | null }} params */
+export function renderDocsPage({ config, signedInEmail = null, locale = DEFAULT_LOCALE, searchParams = null }) {
+  const m = getMessages(locale);
+  const copyLabel = m.common.copy;
+
   const quickstartCmd = [
     'node skills/framino-launch/launch.mjs list',
     'node skills/framino-launch/launch.mjs create ./my-launch \\',
@@ -62,112 +67,112 @@ export function renderDocsPage({ config, signedInEmail = null }) {
   const bodyHtml = `
   <section class="page-header">
     <div class="container">
-      <nav class="breadcrumbs" aria-label="Breadcrumb">
-        <a href="/">Home</a> <span>/</span> <span aria-current="page">Docs</span>
+      <nav class="breadcrumbs" aria-label="${esc(m.common.breadcrumbAria)}">
+        <a href="/">${esc(m.nav.home)}</a> <span>/</span> <span aria-current="page">${esc(m.nav.docs)}</span>
       </nav>
-      <h1>Codex and Claude Code setup guide</h1>
+      <h1>${esc(m.docs.heading)}</h1>
       <p>
-        Go from a local folder to an editable 1080p MP4 with your existing coding agent. Everything runs on your machine with Node 22.18+, Chromium, and ffmpeg.
+        ${esc(m.docs.lead)}
       </p>
     </div>
   </section>
 
   <section class="band">
     <div class="container docs-layout">
-      <aside class="docs-toc" aria-label="Documentation sections">
-        <a href="#quickstart">1. Quickstart</a>
-        <a href="#codex">2. Codex setup</a>
-        <a href="#claude-code">3. Claude Code setup</a>
-        <a href="#studio-render">4. Framino Studio &amp; render</a>
-        <a href="#offline-install">5. Launch Kit offline install</a>
-        <a href="#byok-budget">6. BYOK &amp; spending guard</a>
+      <aside class="docs-toc" aria-label="${esc(m.docs.tocAria)}">
+        <a href="#quickstart">${esc(m.docs.toc1)}</a>
+        <a href="#codex">${esc(m.docs.toc2)}</a>
+        <a href="#claude-code">${esc(m.docs.toc3)}</a>
+        <a href="#studio-render">${esc(m.docs.toc4)}</a>
+        <a href="#offline-install">${esc(m.docs.toc5)}</a>
+        <a href="#byok-budget">${esc(m.docs.toc6)}</a>
       </aside>
 
       <div class="docs-article">
         <section class="docs-section" id="quickstart">
-          <h2>1. Quickstart (local, $0 model spend)</h2>
+          <h2>${esc(m.docs.s1Heading)}</h2>
           <p>
-            The open-source preview toolkit ships five deterministic motion components and a complete 30-second six-scene launch template in both 16:9 and 9:16. No API key or account is required.
+            ${esc(m.docs.s1Lead)}
           </p>
           <ul>
-            <li><strong>Prerequisites:</strong> Node 22.18+, Chromium (or Chrome), ffmpeg / ffprobe, and the OpenFilm CLI.</li>
-            <li><strong>Safety behavior:</strong> project creation refuses to overwrite an existing directory so manual edits stay protected.</li>
+            <li><strong>${esc(m.docs.s1Item1Label)}</strong> ${esc(m.docs.s1Item1Body)}</li>
+            <li><strong>${esc(m.docs.s1Item2Label)}</strong> ${esc(m.docs.s1Item2Body)}</li>
           </ul>
-          ${codeBlock('Generate and render your first 16:9 launch project', quickstartCmd, 'docs-quickstart')}
+          ${codeBlock(m.docs.s1CodeTitle, quickstartCmd, copyLabel, 'docs-quickstart')}
         </section>
 
         <section class="docs-section" id="codex">
-          <h2>2. Using Framino with Codex</h2>
+          <h2>${esc(m.docs.s2Heading)}</h2>
           <p>
-            Codex reads the local skill definition (<code>skills/framino-launch/SKILL.md</code>) and uses deterministic component parameters rather than writing fragile CSS from scratch.
+            ${esc(m.docs.s2LeadBefore)}<code>skills/framino-launch/SKILL.md</code>${esc(m.docs.s2LeadAfter)}
           </p>
           <ol>
-            <li>Install the open-source skill into your OpenFilm workspace or clone the Framino repository.</li>
-            <li>Verify available components with <code>node skills/framino-launch/launch.mjs list</code>.</li>
-            <li>Give Codex your product name, real screenshot path, and target ratio (16:9 or 9:16).</li>
+            <li>${esc(m.docs.s2Step1)}</li>
+            <li>${esc(m.docs.s2Step2Before)}<code>node skills/framino-launch/launch.mjs list</code>${esc(m.docs.s2Step2After)}</li>
+            <li>${esc(m.docs.s2Step3)}</li>
           </ol>
-          ${codeBlock('Install the open-source Launch skill', codexInstallCmd, 'docs-codex-install')}
-          ${codeBlock('Example Codex prompt', codexPrompt)}
+          ${codeBlock(m.docs.s2CodeInstallTitle, codexInstallCmd, copyLabel, 'docs-codex-install')}
+          ${codeBlock(m.docs.s2CodePromptTitle, codexPrompt, copyLabel)}
         </section>
 
         <section class="docs-section" id="claude-code">
-          <h2>3. Using Framino with Claude Code</h2>
+          <h2>${esc(m.docs.s3Heading)}</h2>
           <p>
-            Claude Code works directly inside your product repository, referencing your real UI screenshots and copy without uploading assets to an external cloud editor.
+            ${esc(m.docs.s3Lead)}
           </p>
           <ul>
-            <li>Keep your video project in a dedicated subfolder (for example <code>./video/launch-16x9</code>) alongside your product assets.</li>
-            <li>Ask Claude Code to inspect rendered key frames with <code>openfilm look</code> before running the full MP4 export.</li>
-            <li>When copy changes, edit a single prop or scene in <code>film.html</code> instead of regenerating the entire video.</li>
+            <li>${esc(m.docs.s3Item1Before)}<code>./video/launch-16x9</code>${esc(m.docs.s3Item1After)}</li>
+            <li>${esc(m.docs.s3Item2Before)}<code>openfilm look</code>${esc(m.docs.s3Item2After)}</li>
+            <li>${esc(m.docs.s3Item3Before)}<code>film.html</code>${esc(m.docs.s3Item3After)}</li>
           </ul>
-          ${codeBlock('Example Claude Code prompt', claudeCodePrompt)}
+          ${codeBlock(m.docs.s3CodePromptTitle, claudeCodePrompt, copyLabel)}
           <figure class="studio-frame" style="margin: 8px 0 0;">
-            <img src="/media/studio-agent.webp" alt="AI coding agent collaborating with Framino Studio on an editable timeline" width="1280" height="800" loading="lazy">
+            <img src="/media/studio-agent.webp" alt="${esc(m.docs.s3ImgAlt)}" width="1280" height="800" loading="lazy">
             <figcaption class="studio-caption">
-              <span>Agent-authored scenes stay directly inspectable inside Framino Studio</span>
-              <span class="mono">Shared local folder</span>
+              <span>${esc(m.docs.s3CaptionLeft)}</span>
+              <span class="mono">${esc(m.docs.s3CaptionRight)}</span>
             </figcaption>
           </figure>
         </section>
 
         <section class="docs-section" id="studio-render">
-          <h2>4. Editing in Framino Studio and verifying 1080p MP4</h2>
+          <h2>${esc(m.docs.s4Heading)}</h2>
           <p>
-            Generated projects open directly in Framino Studio (desktop or browser). Every motion component implements deterministic <code>window.film.frame(t)</code>, so scrubbing backward or forward yields the exact same pixels.
+            ${esc(m.docs.s4LeadBefore)}<code>window.film.frame(t)</code>${esc(m.docs.s4LeadAfter)}
           </p>
-          ${codeBlock('Open in Studio, inspect frames, render, and verify with ffprobe', studioCmd, 'docs-studio-render')}
+          ${codeBlock(m.docs.s4CodeTitle, studioCmd, copyLabel, 'docs-studio-render')}
           <figure class="studio-frame" style="margin: 8px 0 0;">
-            <img src="/media/studio-timeline.webp" alt="Framino Studio multi-track timeline showing video, motion page, and audio tracks" width="1280" height="420" loading="lazy">
+            <img src="/media/studio-timeline.webp" alt="${esc(m.docs.s4ImgAlt)}" width="1280" height="420" loading="lazy">
             <figcaption class="studio-caption">
-              <span>Timeline tracks keep motion pages, product captures, and captions editable</span>
-              <span class="mono">film.html serializer</span>
+              <span>${esc(m.docs.s4CaptionLeft)}</span>
+              <span class="mono">${esc(m.docs.s4CaptionRight)}</span>
             </figcaption>
           </figure>
         </section>
 
         <section class="docs-section" id="offline-install">
-          <h2>5. Installing and updating paid Launch Kit offline</h2>
+          <h2>${esc(m.docs.s5Heading)}</h2>
           <p>
-            Paid Launch Kit source files are never published to the public GitHub repository. After a verified purchase, sign in at <a href="/account" style="text-decoration: underline;">/account</a> to download your versioned release archive.
+            ${esc(m.docs.s5LeadBefore)}<a href="/account" style="text-decoration: underline;">/account</a>${esc(m.docs.s5LeadAfter)}
           </p>
           <ul>
-            <li><strong>Short-lived signed downloads:</strong> download URLs expire automatically after ${config.downloadTtlSeconds} seconds and re-verify server-side entitlement on every request.</li>
-            <li><strong>Integrity checks:</strong> every archive includes <code>CHECKSUMS.sha256</code> for all release files and a detached signature. Save the public key from your account as issuer.pem, never from the archive. Reload Studio after installation.</li>
-            <li><strong>Perpetual offline certificate:</strong> every archive bundles <code>framino-license.json</code> signed with Ed25519 (key fingerprint <code>${esc(config.licenseKeyFingerprint)}</code>). No runtime network check is required to build or render videos with your purchased version.</li>
-            <li><strong>Updating:</strong> extract your new download to a fresh directory. Set <code>FRAMINO_KIT_DIR</code> to a new absolute destination outside the checkout, run the installer again and use that same setting when starting Studio and the CLI. Your old installation stays intact.</li>
+            <li><strong>${esc(m.docs.s5Item1Label)}</strong> ${esc(fmt(m.docs.s5Item1Body, { seconds: config.downloadTtlSeconds }))}</li>
+            <li><strong>${esc(m.docs.s5Item2Label)}</strong> ${esc(m.docs.s5Item2Before)}<code>CHECKSUMS.sha256</code>${esc(m.docs.s5Item2After)}</li>
+            <li><strong>${esc(m.docs.s5Item3Label)}</strong> ${esc(m.docs.s5Item3Before)}<code>framino-license.json</code>${esc(m.docs.s5Item3Middle)}<code>${esc(config.licenseKeyFingerprint)}</code>${esc(m.docs.s5Item3After)}</li>
+            <li><strong>${esc(m.docs.s5Item4Label)}</strong> ${esc(m.docs.s5Item4Before)}<code>FRAMINO_KIT_DIR</code>${esc(m.docs.s5Item4After)}</li>
           </ul>
-          ${codeBlock('Unpack, verify SHA-256 checksums, and install Launch Kit locally', offlineInstallCmd, 'docs-offline-install')}
+          ${codeBlock(m.docs.s5CodeTitle, offlineInstallCmd, copyLabel, 'docs-offline-install')}
         </section>
 
         <section class="docs-section" id="byok-budget">
-          <h2>6. BYOK video generation and spending guard</h2>
+          <h2>${esc(m.docs.s6Heading)}</h2>
           <p>
-            Framino routes every shot in strict priority order: validated existing local media first, explicit registered native motion second, and optional generative video only when explicitly requested with a known estimate, remaining budget, and user approval.
+            ${esc(m.docs.s6Para1)}
           </p>
           <p>
-            Unknown inputs fail closed, and amounts are tracked in integer USD cents. You bring your own provider API key when generative clips are needed; no platform markup or forced credit bundle is required.
+            ${esc(m.docs.s6Para2)}
           </p>
-          ${codeBlock('Inspect dry-run scene routing with zero spend', routerCmd)}
+          ${codeBlock(m.docs.s6CodeTitle, routerCmd, copyLabel)}
         </section>
       </div>
     </div>
@@ -177,26 +182,27 @@ export function renderDocsPage({ config, signedInEmail = null }) {
   const seo = buildSeoMeta({
     publicUrl: config.publicUrl,
     path: '/docs',
-    title: 'Docs: Codex, Claude Code & Offline Install | Framino',
-    description: 'Step-by-step setup guide for building editable 1080p launch videos with Codex, Claude Code, Framino Studio, and verified offline Launch Kit packages.',
+    locale,
+    title: m.docs.seoTitle,
+    description: m.docs.seoDescription,
     ogImageSlug: 'docs',
     jsonLd: [
       buildBreadcrumbJsonLd(config.publicUrl, [
-        { name: 'Home', path: '/' },
-        { name: 'Docs', path: '/docs' },
+        { name: m.nav.home, path: '/' },
+        { name: m.nav.docs, path: '/docs' },
       ]),
       {
         '@context': 'https://schema.org',
         '@type': 'HowTo',
-        name: 'Create an editable 1080p launch video locally with Framino and Codex or Claude Code',
+        name: m.docs.howToName,
         step: [
-          { '@type': 'HowToStep', name: 'Scaffold launch project', text: 'Run node skills/framino-launch/launch.mjs create ./my-launch --product YourProduct --ratio 16:9' },
-          { '@type': 'HowToStep', name: 'Edit in Framino Studio', text: 'Open ./my-launch in Framino Studio to inspect scenes, adjust pacing, or replace screenshots.' },
-          { '@type': 'HowToStep', name: 'Render 1080p MP4 locally', text: 'Run openfilm render --fps 24 and verify resolution and duration with ffprobe.' },
+          { '@type': 'HowToStep', name: m.docs.howToStep1Name, text: m.docs.howToStep1Text },
+          { '@type': 'HowToStep', name: m.docs.howToStep2Name, text: m.docs.howToStep2Text },
+          { '@type': 'HowToStep', name: m.docs.howToStep3Name, text: m.docs.howToStep3Text },
         ],
       },
     ],
   });
 
-  return renderLayout({ config, seo, currentPath: '/docs', bodyHtml, signedInEmail });
+  return renderLayout({ config, seo, currentPath: '/docs', bodyHtml, signedInEmail, locale, searchParams });
 }

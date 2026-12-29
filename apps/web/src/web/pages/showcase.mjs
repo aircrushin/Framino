@@ -1,10 +1,12 @@
 // @ts-check
 import { getShowcaseSummary } from '../../catalog/showcase.mjs';
 import { buildBreadcrumbJsonLd, buildSeoMeta } from '../../growth/seo.mjs';
+import { DEFAULT_LOCALE, fmt, getMessages, getShowcaseCopy } from '../../i18n/index.mjs';
 import { esc, renderLayout } from '../layout.mjs';
 
 /**
  * @typedef {import('../../config.mjs').WebConfig} WebConfig
+ * @typedef {import('../../i18n/index.mjs').Locale} Locale
  */
 
 /** @param {number} bytes */
@@ -12,12 +14,19 @@ function formatSizeMb(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/** @param {{ config: WebConfig, signedInEmail?: string | null }} params */
-export function renderShowcasePage({ config, signedInEmail = null }) {
+/** @param {{ config: WebConfig, signedInEmail?: string | null, locale?: Locale, searchParams?: URLSearchParams | null }} params */
+export function renderShowcasePage({ config, signedInEmail = null, locale = DEFAULT_LOCALE, searchParams = null }) {
+  const m = getMessages(locale);
   const summary = getShowcaseSummary();
 
   const publishedHtml = summary.published.map((entry) => {
-    const m = entry.verifiedMedia;
+    const copy = getShowcaseCopy(entry.id, locale);
+    const localTitle = copy?.title ?? entry.title;
+    const localCategory = copy?.category ?? entry.category;
+    const localSummary = copy?.summary ?? entry.summary;
+    const localNotes = copy?.productionNotes ?? entry.productionNotes;
+    const localCost = copy?.renderCostLabel ?? entry.renderCostLabel;
+    const mInfo = entry.verifiedMedia;
     const isVertical = entry.aspectRatio === '9:16';
     const componentLinks = entry.componentsUsed
       .map((slug) => `<a class="pill pill-neutral mono" style="background: var(--studio-panel); color: var(--studio-text); border-color: var(--studio-border);" href="/skills/${encodeURIComponent(slug)}">${esc(slug)}</a>`)
@@ -27,9 +36,9 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
       <div class="screening-topbar">
         <div class="screening-title-group">
           <span class="screening-dot" aria-hidden="true"></span>
-          <span class="screening-name">Slot ${String(entry.slot).padStart(2, '0')} · ${esc(entry.category)}</span>
+          <span class="screening-name">${esc(fmt(m.showcase.slotPrefix, { slot: String(entry.slot).padStart(2, '0'), category: localCategory }))}</span>
         </div>
-        <span class="pill pill-live">Verified MP4</span>
+        <span class="pill pill-live">${esc(m.showcase.verifiedMp4Pill)}</span>
       </div>
       <div class="screening-viewport" style="min-height: 280px;">
         <div class="screening-video-frame${isVertical ? ' is-vertical' : ''}">
@@ -37,29 +46,29 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
             data-video-id="${esc(entry.id)}"
             src="${esc(entry.videoPath ?? '')}"
             poster="${esc(entry.posterPath ?? '')}">
-            Your browser does not support HTML5 video playback.
+            ${esc(m.common.videoFallback)}
           </video>
         </div>
       </div>
       <div class="showcase-film-body">
-        <h3>${esc(entry.title)}</h3>
-        <p>${esc(entry.summary)}</p>
-        ${m ? `<div class="spec-strip">
-          <span>${m.width}x${m.height}</span>
-          <span>${m.fps} fps</span>
-          <span>${m.durationSec.toFixed(1)}s</span>
-          <span>${esc(m.codec.toUpperCase())}</span>
-          <span>${formatSizeMb(m.bytes)}</span>
-          <span>sha256:${esc(m.sha256.slice(0, 12))}</span>
+        <h3>${esc(localTitle)}</h3>
+        <p>${esc(localSummary)}</p>
+        ${mInfo ? `<div class="spec-strip">
+          <span>${mInfo.width}x${mInfo.height}</span>
+          <span>${mInfo.fps} fps</span>
+          <span>${mInfo.durationSec.toFixed(1)}s</span>
+          <span>${esc(mInfo.codec.toUpperCase())}</span>
+          <span>${formatSizeMb(mInfo.bytes)}</span>
+          <span>sha256:${esc(mInfo.sha256.slice(0, 12))}</span>
         </div>` : ''}
-        <p style="font-size: 13.5px;">${esc(entry.productionNotes)}</p>
+        <p style="font-size: 13.5px;">${esc(localNotes)}</p>
         <div style="display: flex; flex-wrap: wrap; gap: 6px;">
           ${componentLinks}
         </div>
         <div class="code-panel">
           <div class="code-panel-head">
-            <span>Reproduce locally (${esc(entry.renderCostLabel)})</span>
-            <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.reproducibleCommand)}" data-track="free_install_copy" data-track-label="showcase-${esc(entry.id)}">Copy</button>
+            <span>${esc(fmt(m.showcase.reproduceLabel, { cost: localCost }))}</span>
+            <button type="button" class="btn btn-outline-dark btn-sm" data-copy-text="${esc(entry.reproducibleCommand)}" data-track="free_install_copy" data-track-label="showcase-${esc(entry.id)}">${esc(m.common.copy)}</button>
           </div>
           <pre><code>${esc(entry.reproducibleCommand)}</code></pre>
         </div>
@@ -67,45 +76,59 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     </article>`;
   }).join('');
 
-  const pendingHtml = summary.pending.map((entry) => `
+  const pendingHtml = summary.pending.map((entry) => {
+    const copy = getShowcaseCopy(entry.id, locale);
+    const localTitle = copy?.title ?? entry.title;
+    const localCategory = copy?.category ?? entry.category;
+    const localSummary = copy?.summary ?? entry.summary;
+    const localNotes = copy?.productionNotes ?? entry.productionNotes;
+    return `
     <article class="pending-slot">
       <div class="pending-slot-head">
-        <span class="mono" style="font-size: 12.5px; color: var(--ink-muted);">Slot ${String(entry.slot).padStart(2, '0')} · ${esc(entry.aspectRatio)} · ${esc(entry.category)}</span>
-        <span class="pill pill-pending">Pending real render</span>
+        <span class="mono" style="font-size: 12.5px; color: var(--ink-muted);">${esc(fmt(m.showcase.slotPrefix, { slot: String(entry.slot).padStart(2, '0'), category: `${entry.aspectRatio} · ${localCategory}` }))}</span>
+        <span class="pill pill-pending">${esc(m.showcase.pendingBadge)}</span>
       </div>
-      <h3 style="font-size: 18px;">${esc(entry.title)}</h3>
-      <p style="font-size: 14.5px; color: var(--ink-secondary);">${esc(entry.summary)}</p>
-      <p style="font-size: 13.5px; color: var(--ink-muted);"><strong>Status:</strong> ${esc(entry.productionNotes)}</p>
+      <h3 style="font-size: 18px;">${esc(localTitle)}</h3>
+      <p style="font-size: 14.5px; color: var(--ink-secondary);">${esc(localSummary)}</p>
+      <p style="font-size: 13.5px; color: var(--ink-muted);"><strong>${esc(m.showcase.statusLabel)}</strong> ${esc(localNotes)}</p>
       <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
         ${entry.componentsUsed.map((slug) => `<a class="pill pill-neutral mono" href="/skills/${encodeURIComponent(slug)}">${esc(slug)}</a>`).join('')}
       </div>
-    </article>`).join('');
+    </article>`;
+  }).join('');
 
-  const videoObjectsJsonLd = summary.published.map((entry) => ({
-    '@context': 'https://schema.org',
-    '@type': 'VideoObject',
-    name: entry.title,
-    description: entry.summary,
-    contentUrl: `${config.publicUrl}${entry.videoPath}`,
-    thumbnailUrl: entry.posterPath ? `${config.publicUrl}${entry.posterPath}` : `${config.publicUrl}/og/showcase.svg`,
-    uploadDate: '2026-12-10',
-    duration: `PT${Math.round(entry.verifiedMedia?.durationSec ?? 30)}S`,
-  }));
+  const videoObjectsJsonLd = summary.published.map((entry) => {
+    const copy = getShowcaseCopy(entry.id, locale);
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'VideoObject',
+      name: copy?.title ?? entry.title,
+      description: copy?.summary ?? entry.summary,
+      contentUrl: `${config.publicUrl}${entry.videoPath}`,
+      thumbnailUrl: entry.posterPath ? `${config.publicUrl}${entry.posterPath}` : `${config.publicUrl}/og/showcase.svg`,
+      uploadDate: '2026-12-10',
+      duration: `PT${Math.round(entry.verifiedMedia?.durationSec ?? 30)}S`,
+    };
+  });
+
+  const pendingHeading = summary.pendingCount === 1
+    ? fmt(m.showcase.pendingHeadingSingular, { count: summary.pendingCount })
+    : fmt(m.showcase.pendingHeadingPlural, { count: summary.pendingCount });
 
   const bodyHtml = `
   <section class="page-header">
     <div class="container">
-      <nav class="breadcrumbs" aria-label="Breadcrumb">
-        <a href="/">Home</a> <span>/</span> <span aria-current="page">Showcase</span>
+      <nav class="breadcrumbs" aria-label="${esc(m.common.breadcrumbAria)}">
+        <a href="/">${esc(m.nav.home)}</a> <span>/</span> <span aria-current="page">${esc(m.nav.showcase)}</span>
       </nav>
-      <h1>Verified renders and 10-slot showcase ledger</h1>
+      <h1>${esc(m.showcase.heading)}</h1>
       <p>
-        Every published showcase item requires an actual local MP4 file verified by ffprobe and SHA-256 checksum. Slots without a completed render stay explicitly marked pending. Zero synthetic thumbnails, zero fabricated testimonials.
+        ${esc(m.showcase.lead)}
       </p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px;">
-        <span class="pill pill-live">${summary.publishedCount}/${summary.totalSlots} published real renders</span>
-        ${summary.pendingCount > 0 ? `<span class="pill pill-pending">${summary.pendingCount} pending real renders</span>` : ''}
-        <span class="pill pill-neutral">${summary.totalSlots} total launch showcase slots</span>
+        <span class="pill pill-live">${esc(fmt(m.showcase.publishedCountPill, { published: summary.publishedCount, total: summary.totalSlots }))}</span>
+        ${summary.pendingCount > 0 ? `<span class="pill pill-pending">${esc(fmt(m.showcase.pendingCountPill, { pending: summary.pendingCount }))}</span>` : ''}
+        <span class="pill pill-neutral">${esc(fmt(m.showcase.totalSlotsPill, { total: summary.totalSlots }))}</span>
       </div>
     </div>
   </section>
@@ -114,10 +137,10 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     <div class="container">
       <div class="section-head">
         <div>
-          <h2>Published local renders</h2>
-          <p class="section-sub">Generated from the Framino Launch Kit template and rendered via openfilm render at 24 fps with zero paid video model calls.</p>
+          <h2>${esc(m.showcase.publishedHeading)}</h2>
+          <p class="section-sub">${esc(m.showcase.publishedSub)}</p>
         </div>
-        <a class="btn btn-secondary" href="/docs#quickstart">Render your own locally</a>
+        <a class="btn btn-secondary" href="/docs#quickstart">${esc(m.showcase.renderOwnBtn)}</a>
       </div>
       <div class="showcase-published-grid">
         ${publishedHtml}
@@ -130,9 +153,9 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
     <div class="container">
       <div class="section-head">
         <div>
-          <h2>Pending render queue (${summary.pendingCount} remaining slot${summary.pendingCount === 1 ? '' : 's'})</h2>
+          <h2>${esc(pendingHeading)}</h2>
           <p class="section-sub">
-            Slots without verified external product documentation and captures stay explicitly pending until their real MP4 is rendered locally and verified by ffprobe and SHA-256.
+            ${esc(m.showcase.pendingSub)}
           </p>
         </div>
       </div>
@@ -146,19 +169,20 @@ export function renderShowcasePage({ config, signedInEmail = null }) {
   const seo = buildSeoMeta({
     publicUrl: config.publicUrl,
     path: '/showcase',
-    title: 'Showcase: Real Rendered Films | Framino',
+    locale,
+    title: m.showcase.seoTitle,
     description: summary.pendingCount === 0
-      ? `Watch all ${summary.publishedCount} real 1080p launch videos built with Framino (${summary.publishedCount}/${summary.totalSlots} verified local renders).`
-      : `Watch real 1080p launch videos built with Framino (${summary.publishedCount} published verified renders, ${summary.pendingCount} slots pending real render).`,
+      ? fmt(m.showcase.seoDescAll, { published: summary.publishedCount, total: summary.totalSlots })
+      : fmt(m.showcase.seoDescPartial, { published: summary.publishedCount, pending: summary.pendingCount }),
     ogImageSlug: 'showcase',
     jsonLd: [
       buildBreadcrumbJsonLd(config.publicUrl, [
-        { name: 'Home', path: '/' },
-        { name: 'Showcase', path: '/showcase' },
+        { name: m.nav.home, path: '/' },
+        { name: m.nav.showcase, path: '/showcase' },
       ]),
       ...videoObjectsJsonLd,
     ],
   });
 
-  return renderLayout({ config, seo, currentPath: '/showcase', bodyHtml, signedInEmail });
+  return renderLayout({ config, seo, currentPath: '/showcase', bodyHtml, signedInEmail, locale, searchParams });
 }

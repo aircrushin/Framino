@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { APP_ROOT, loadConfig, REPO_ROOT } from '../src/config.mjs';
 import { createWebApp } from '../src/app.mjs';
+import { getMessages } from '../src/i18n/index.mjs';
 
 const SCREENSHOT_DIR = resolve(APP_ROOT, 'docs', 'screenshots');
 const WRITE_SCREENSHOTS = process.argv.includes('--screenshots');
@@ -111,7 +112,7 @@ async function main() {
       { name: 'desktop', width: 1440, height: 900 },
       { name: 'mobile', width: 375, height: 812 },
     ]) {
-      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height } });
+      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, locale: 'en-US' });
       const page = await context.newPage();
 
       for (const route of routes) {
@@ -235,7 +236,7 @@ async function main() {
     }
 
     // Full interactive browser E2E: /pricing -> /checkout/test (reject bad sig + complete paid) -> /account auth -> entitlement unlocked
-    const e2eContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const e2eContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
     const e2ePage = await e2eContext.newPage();
     await e2ePage.goto(`${baseUrl}/pricing`, { waitUntil: 'networkidle' });
     await e2ePage.fill('[data-checkout-form] input[name="email"]', 'browser-e2e@example.com');
@@ -288,7 +289,62 @@ async function main() {
     }
     await e2eContext.close();
 
-    console.log(JSON.stringify({ ok: failures.length === 0, checks: results, browserE2E: accountUnlocked, failures }, null, 2));
+    // Interactive trilingual (EN -> zh-CN -> ja) desktop + mobile switcher & cross-page persistence check
+    /** @type {Array<Record<string, unknown>>} */
+    const i18nChecks = [];
+    for (const vp of [
+      { name: 'desktop', width: 1440, height: 900, switcher: '[data-lang-switcher="desktop"]' },
+      { name: 'mobile', width: 375, height: 812, switcher: '[data-lang-switcher="mobile"]' },
+    ]) {
+      const i18nCtx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, locale: 'en-US' });
+      const i18nPage = await i18nCtx.newPage();
+      /** @type {string[]} */
+      const i18nErrors = [];
+      i18nPage.on('console', (/** @type {any} */ msg) => { if (msg.type() === 'error') i18nErrors.push(msg.text()); });
+      i18nPage.on('pageerror', (/** @type {any} */ err) => i18nErrors.push(String(err)));
+
+      await i18nPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      /** @type {Array<{ lang: 'zh-CN' | 'ja' | 'en', expectedH1: string, nextPath: string, nextNeedle: string }>} */
+      const i18nSteps = [
+        { lang: 'zh-CN', expectedH1: getMessages('zh-CN').home.heroTitle, nextPath: '/skills', nextNeedle: getMessages('zh-CN').skills.heading },
+        { lang: 'ja', expectedH1: getMessages('ja').home.heroTitle, nextPath: '/pricing', nextNeedle: getMessages('ja').pricing.heading },
+        { lang: 'en', expectedH1: getMessages('en').home.heroTitle, nextPath: '/showcase', nextNeedle: getMessages('en').showcase.heading },
+      ];
+      for (const step of i18nSteps) {
+        if (vp.name === 'mobile') {
+          const drawerOpen = await i18nPage.$eval('[data-mobile-drawer]', (/** @type {Element} */ el) => el.classList.contains('is-open'));
+          if (!drawerOpen) await i18nPage.click('[data-nav-toggle]');
+        }
+        await Promise.all([
+          i18nPage.waitForNavigation({ waitUntil: 'networkidle' }),
+          i18nPage.click(`${vp.switcher} [data-lang-option="${step.lang}"]`),
+        ]);
+        const homeCheck = await i18nPage.evaluate(() => ({
+          lang: document.documentElement.lang,
+          h1: document.querySelector('h1')?.textContent?.trim() ?? '',
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        }));
+        if (homeCheck.lang !== step.lang || !homeCheck.h1.includes(step.expectedH1) || homeCheck.overflow > 1) {
+          failures.push(`i18n ${vp.name} switch to ${step.lang} failed: ${JSON.stringify(homeCheck)}`);
+        }
+        // Cross-page navigation preserves chosen locale via cookie
+        await i18nPage.goto(`${baseUrl}${step.nextPath}`, { waitUntil: 'networkidle' });
+        const nextCheck = await i18nPage.evaluate(() => ({
+          lang: document.documentElement.lang,
+          h1: document.querySelector('h1')?.textContent?.trim() ?? '',
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        }));
+        if (nextCheck.lang !== step.lang || !nextCheck.h1.includes(step.nextNeedle) || nextCheck.overflow > 1) {
+          failures.push(`i18n ${vp.name} persistence on ${step.nextPath} (${step.lang}) failed: ${JSON.stringify(nextCheck)}`);
+        }
+        i18nChecks.push({ viewport: vp.name, lang: step.lang, homeCheck, nextPath: step.nextPath, nextCheck });
+        await i18nPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      }
+      if (i18nErrors.length > 0) failures.push(`i18n ${vp.name} console/page errors: ${i18nErrors.join('; ')}`);
+      await i18nCtx.close();
+    }
+
+    console.log(JSON.stringify({ ok: failures.length === 0, checks: results, browserE2E: accountUnlocked, i18nChecks, failures }, null, 2));
     if (failures.length > 0) {
       process.exitCode = 1;
     }
